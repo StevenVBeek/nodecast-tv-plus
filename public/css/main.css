@@ -6778,6 +6778,16 @@ body.mfa-onboarding-active .mobile-menu-toggle {
   opacity: 0.6;
 }
 
+.vod-fact-language > span:last-child {
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  font-size: 0.75em;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+
 .vod-rating-badge > span:last-child {
   font-weight: 600;
   color: var(--vod-hero-text);

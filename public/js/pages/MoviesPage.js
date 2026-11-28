@@ -535,7 +535,7 @@ class MoviesPage {
                 .slice(0, 24);
             if (!others.length) return;
 
-            const title = categoryName ? `More from ${VodDetails.text(categoryName, 80)}` : 'More like this';
+            const title = categoryName ? `More from ${VodDetails.displayTitle(VodDetails.text(categoryName, 80))}` : 'More like this';
             const rail = MediaRail.createRail({
                 id: 'movie-details-more-section',
                 listId: 'movie-details-more-list',

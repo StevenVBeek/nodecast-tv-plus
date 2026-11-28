@@ -81,8 +81,32 @@
      * a trailing "(2004)" or " - 2004" and a leading language or quality
      * tag such as "EN - ", "|NL| " or "[4K] ".
      */
+    // A leading language or country label such as "EN| ", "EN | ", "NL - ",
+    // "DE: ", "|NL| " or "[EN] ": two or three capitals followed by a
+    // separator. A hyphen or colon needs a space after it, so titles such as
+    // "UP-TO-DATE" or "UP" keep their first word.
+    const LANGUAGE_PREFIX = /^\s*(?:[[(|\u2503\u2502]\s*([A-Z]{2,3})\s*[\])|\u2503\u2502]|([A-Z]{2,3})(?:\s*[|\u2503\u2502]|\s*[:\-\u2013\u2014]\s))\s*/;
+
+    /**
+     * Split a provider name into the title to display and the language or
+     * country label in front of it. Names without such a label, or with
+     * nothing after it, are returned unchanged.
+     */
+    function splitLanguagePrefix(name) {
+        const value = text(name, 300);
+        const match = value.match(LANGUAGE_PREFIX);
+        if (!match) return { title: value, code: '' };
+        const rest = value.slice(match[0].length).trim();
+        if (!rest) return { title: value, code: '' };
+        return { title: rest, code: match[1] || match[2] };
+    }
+
+    function displayTitle(name) {
+        return splitLanguagePrefix(name).title;
+    }
+
     function cleanTitle(name) {
-        let result = text(name, 300);
+        let result = splitLanguagePrefix(name).title;
         result = result.replace(/\s*(?:[([]\d{4}[)\]]|\s[-\u2013|]\s*\d{4})\s*$/, '');
         for (let i = 0; i < 2; i += 1) {
             result = result
@@ -207,7 +231,10 @@
             : {};
 
         const listName = text(item.name, 300);
-        const title = firstText([info.name, listName], 300) || (type === 'series' ? 'Untitled series' : 'Untitled movie');
+        const rawTitle = firstText([info.name, listName], 300) || (type === 'series' ? 'Untitled series' : 'Untitled movie');
+        const display = splitLanguagePrefix(rawTitle);
+        const title = display.title;
+        const languageCode = display.code || splitLanguagePrefix(listName).code;
         const originalTitle = text(info.o_name, 300);
         const releaseDate = firstText([info.releasedate, info.releaseDate, info.release_date, item.releaseDate, item.releasedate], 40);
 
@@ -227,6 +254,8 @@
         return {
             kind: type,
             title,
+            rawTitle,
+            languageCode,
             originalTitle: originalTitle && originalTitle.toLowerCase() !== title.toLowerCase() ? originalTitle : '',
             searchTitle: cleanTitle(originalTitle || title) || cleanTitle(listName) || title,
             year: parseYear(releaseDate, info.year, item.year) || yearFromName(listName),
@@ -308,6 +337,7 @@
             result.push({ id: 'rating', text: `${meta.ratingFive}/5`, label: `Rating ${meta.ratingFive} out of 5` });
         }
         if (meta.ageRating) result.push({ id: 'age', text: meta.ageRating, label: `Age rating ${meta.ageRating}` });
+        if (meta.languageCode) result.push({ id: 'language', text: meta.languageCode, label: `Label ${meta.languageCode}` });
         return result;
     }
 
@@ -609,6 +639,8 @@
         imageCandidates,
         loadImage,
         cleanTitle,
+        displayTitle,
+        splitLanguagePrefix,
         formatRuntime,
         runtimeSeconds,
         safeImageUrl,

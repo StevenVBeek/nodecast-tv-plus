@@ -635,7 +635,7 @@ class SeriesPage {
 
     createEpisodeCard(series, seasonNum, ep, fallbackImage) {
         const episodeNum = VodDetails.text(ep?.episode_num, 10) || '1';
-        const title = VodDetails.text(ep?.title, 300) || `Episode ${episodeNum}`;
+        const title = VodDetails.displayTitle(ep?.title) || `Episode ${episodeNum}`;
         const epInfo = ep?.info && typeof ep.info === 'object' && !Array.isArray(ep.info) ? ep.info : {};
         const plot = VodDetails.text(epInfo.plot || epInfo.description, 400);
         const durationSeconds = VodDetails.runtimeSeconds({ ...epInfo, duration: epInfo.duration || ep?.duration });

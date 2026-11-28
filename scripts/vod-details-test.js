@@ -64,12 +64,14 @@ assert.equal(VodDetails.links(withImdb)[0].url, 'https://www.imdb.com/title/tt02
 
 // Catalogue-only data (no vod_info, as for an unreachable provider).
 const sparse = VodDetails.normalize('movie', { name: 'NL - Sparse Movie (1999)', rating: '0', rating_5based: 4 });
-assert.equal(sparse.title, 'NL - Sparse Movie (1999)');
+assert.equal(sparse.title, 'Sparse Movie (1999)', 'the language label is not part of the displayed title');
+assert.equal(sparse.rawTitle, 'NL - Sparse Movie (1999)');
+assert.equal(sparse.languageCode, 'NL');
 assert.equal(sparse.searchTitle, 'Sparse Movie', 'provider prefixes and year suffixes are not searched');
 assert.equal(sparse.year, '1999', 'year falls back to the catalogue name');
 assert.equal(sparse.ratingTen, null, 'a zero rating is treated as missing');
 assert.equal(sparse.ratingFive, 4);
-assert.deepEqual(VodDetails.facts(sparse).map(fact => fact.text), ['1999', '4/5']);
+assert.deepEqual(VodDetails.facts(sparse).map(fact => fact.text), ['1999', '4/5', 'NL']);
 assert.equal(sparse.poster, '');
 assert.equal(VodDetails.links(sparse)[0].url, 'https://www.imdb.com/find/?q=Sparse%20Movie%201999&s=tt&ttype=ft');
 assert.equal(VodDetails.cleanTitle('|EN| [4K] Movie Title (2020)'), 'Movie Title');
@@ -260,3 +262,36 @@ console.log('Runtime tests passed.');
     console.error(error);
     process.exit(1);
 });
+
+// Language and country labels in front of provider names (real catalogue samples).
+const BAR = String.fromCharCode(0x2503);
+const THIN = String.fromCharCode(0x2502);
+const stripped = [
+    [`EN${BAR} Blue Planet III (2026)`, 'Blue Planet III (2026)', 'EN'],
+    [`DE${BAR} Street Fighter - 2026`, 'Street Fighter - 2026', 'DE'],
+    [`GR${BAR} Pumpkin Patch (2025)`, 'Pumpkin Patch (2025)', 'GR'],
+    [`AR${BAR} The Flash`, 'The Flash', 'AR'],
+    [`DE${BAR} KINO`, 'KINO', 'DE'],
+    [`EN${THIN} Film`, 'Film', 'EN'],
+    ['EN | Blue Planet', 'Blue Planet', 'EN'],
+    ['NL - Sparse Movie (1999)', 'Sparse Movie (1999)', 'NL'],
+    ['DE: Tatort', 'Tatort', 'DE'],
+    ['|NL| Brasserie Valentijn', 'Brasserie Valentijn', 'NL'],
+    ['[EN] Movie', 'Movie', 'EN'],
+    ['(FR) Film', 'Film', 'FR']
+];
+for (const [name, title, code] of stripped) {
+    assert.deepEqual(VodDetails.splitLanguagePrefix(name), { title, code }, name);
+}
+for (const name of ['UP', 'UP (2009)', 'IT', 'IT (2017)', 'US', 'US (2019)', 'UP-TO-DATE', 'M3GAN', 'AC/DC Live',
+    'X-Men', 'ABC Murders', 'NL', 'NL - ', 'Spider-Man: Brand New Day (2026)', 'Klaus (2019)']) {
+    assert.equal(VodDetails.splitLanguagePrefix(name).code, '', `${name} has no label`);
+    assert.equal(VodDetails.displayTitle(name), VodDetails.text(name), `${name} is displayed unchanged`);
+}
+const labelled = VodDetails.normalize('movie', { name: `DE${BAR} Street Fighter - 2026` }, {});
+assert.equal(labelled.title, 'Street Fighter - 2026');
+assert.equal(labelled.searchTitle, 'Street Fighter', 'IMDb search uses the cleaned title');
+assert.equal(VodDetails.links(labelled)[0].url, 'https://www.imdb.com/find/?q=Street%20Fighter%202026&s=tt&ttype=ft');
+assert.equal(VodDetails.normalize('movie', { name: `EN${BAR} X` }, { info: { name: 'Clean Name' } }).languageCode, 'EN',
+    'the label comes from the catalogue name when the details name has none');
+console.log('Language label tests passed.');
