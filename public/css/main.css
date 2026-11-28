@@ -6762,8 +6762,14 @@ body.mfa-onboarding-active .mobile-menu-toggle {
   gap: 4px;
 }
 
+.vod-fact-genre {
+  display: inline;
+}
+
 .vod-fact + .vod-fact::before {
   content: "";
+  display: inline-block;
+  vertical-align: middle;
   width: 4px;
   height: 4px;
   margin: 0 10px;
