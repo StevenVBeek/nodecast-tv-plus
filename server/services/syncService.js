@@ -758,6 +758,8 @@ class SyncService {
                 tvgId: ch.tvgId || null,
                 channel_number: normalizeChannelNumber(ch.tvgChno),
                 tvgChno: normalizeChannelNumber(ch.tvgChno),
+                // Provider archive from the playlist's catch-up attributes.
+                ...(ch.catchup ? { catchup: ch.catchup, catchup_days: ch.catchup.days } : {}),
             }));
 
             // Save this batch immediately (skip purge - we'll do it at the end)

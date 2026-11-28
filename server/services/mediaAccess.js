@@ -86,8 +86,43 @@ function isStoredMediaUrl(url) {
     }
 }
 
+// Recording URLs this server built itself from a stored playlist entry (M3U
+// catch-up). They often live on another host than the playlist, so neither
+// the stored stream URLs nor the source URLs cover them. Only the exact URLs
+// handed out are accepted, for a limited time.
+const ISSUED_URL_TTL_MS = 12 * 60 * 60 * 1000;
+const MAX_ISSUED_URLS = 1000;
+const issuedUrls = new Map();
+
+function pruneIssuedUrls(now = Date.now()) {
+    for (const [url, expiresAt] of issuedUrls) {
+        if (expiresAt <= now) issuedUrls.delete(url);
+    }
+    while (issuedUrls.size > MAX_ISSUED_URLS) {
+        issuedUrls.delete(issuedUrls.keys().next().value);
+    }
+}
+
+function allowIssuedMediaUrl(value, now = Date.now()) {
+    const url = validateHttpUrl(value);
+    issuedUrls.delete(url);
+    issuedUrls.set(url, now + ISSUED_URL_TTL_MS);
+    pruneIssuedUrls(now);
+    return url;
+}
+
+function isIssuedMediaUrl(url, now = Date.now()) {
+    const expiresAt = issuedUrls.get(url);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= now) {
+        issuedUrls.delete(url);
+        return false;
+    }
+    return true;
+}
+
 async function isConfiguredMediaUrl(url, sourceUrls = null) {
-    if (isStoredMediaUrl(url)) return true;
+    if (isStoredMediaUrl(url) || isIssuedMediaUrl(url)) return true;
     const configured = sourceUrls || await configuredSourceUrls();
     return configured.some(sourceUrl => sourceUrl === url || sameOrigin(sourceUrl, url));
 }
@@ -105,7 +140,9 @@ async function authorizeMediaUrl(value, {
 }
 
 module.exports = {
+    allowIssuedMediaUrl,
     authorizeMediaUrl,
+    isIssuedMediaUrl,
     configuredSourceUrls,
     isConfiguredMediaUrl,
     signMediaUrl,

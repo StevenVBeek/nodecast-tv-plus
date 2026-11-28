@@ -7,6 +7,7 @@ const readline = require('readline');
 const { Readable } = require('stream');
 const crypto = require('crypto');
 const { fetchWithPolicy } = require('./outboundSecurity');
+const m3uCatchup = require('./m3uCatchup');
 
 /**
  * Generate a simple stable ID from name and group
@@ -58,11 +59,54 @@ function assignStreamId(info, groupTitle, streamUrl, assignedIds) {
 }
 
 /**
+ * All quoted attributes of an #EXTINF or #EXTM3U line, keyed by lower-cased
+ * name. The first occurrence of a name wins.
+ * @param {string} text - attribute part of the line
+ * @returns {Object}
+ */
+function parseAttributes(text) {
+    const attributes = {};
+    const pattern = /(?:^|[\s,])([A-Za-z][\w-]*)="([^"]*)"/g;
+    let match;
+    while ((match = pattern.exec(text || '')) !== null) {
+        const name = match[1].toLowerCase();
+        if (attributes[name] === undefined) attributes[name] = match[2];
+    }
+    return attributes;
+}
+
+/**
+ * Attributes of the #EXTM3U header. Some, such as the catch-up attributes,
+ * are the default for every entry of the playlist.
+ * @param {string} line - #EXTM3U line
+ * @returns {Object}
+ */
+function parseHeader(line) {
+    return parseAttributes(String(line || '').replace(/^#EXTM3U/i, ''));
+}
+
+/**
+ * Entry as stored: the parsed EXTINF info with its stream URL. Catch-up is
+ * kept only when its attributes describe a recording URL for this stream.
+ */
+function finalizeEntry(info, id, url, groupTitle) {
+    const { catchup, ...rest } = info;
+    return {
+        ...rest,
+        catchup: catchup && m3uCatchup.buildTemplate(catchup, url) ? catchup : null,
+        id,
+        url,
+        groupTitle
+    };
+}
+
+/**
  * Parse EXTINF line and extract attributes
  * @param {string} line - EXTINF line
+ * @param {Object} [headerAttributes] - attributes of the #EXTM3U header
  * @returns {Object} Parsed channel info
  */
-function parseExtinf(line) {
+function parseExtinf(line, headerAttributes = {}) {
     const info = {
         duration: -1,
         tvgId: null,
@@ -70,7 +114,8 @@ function parseExtinf(line) {
         tvgLogo: null,
         tvgChno: null,
         groupTitle: null,
-        name: null
+        name: null,
+        catchup: null
     };
 
     // Extract duration and rest
@@ -95,6 +140,8 @@ function parseExtinf(line) {
             info[key] = attrMatch[1];
         }
     }
+
+    info.catchup = m3uCatchup.readCatchupAttributes(parseAttributes(rest), headerAttributes);
 
     // Extract channel name (after the comma)
     const commaIndex = rest.lastIndexOf(',');
@@ -124,6 +171,7 @@ async function parse(input) {
     const assignedIds = new Set();
     let currentInfo = null;
     let currentGroup = null;
+    let headerAttributes = {};
 
     let lines;
 
@@ -143,9 +191,11 @@ async function parse(input) {
         const trimmed = line.trim();
         if (!trimmed) continue;
 
-        if (trimmed.startsWith('#EXTINF:')) {
+        if (/^#EXTM3U\b/i.test(trimmed)) {
+            headerAttributes = parseHeader(trimmed);
+        } else if (trimmed.startsWith('#EXTINF:')) {
             // Parse EXTINF line
-            currentInfo = parseExtinf(trimmed);
+            currentInfo = parseExtinf(trimmed, headerAttributes);
             if (currentInfo.groupTitle) {
                 groupsSet.add(currentInfo.groupTitle);
                 currentGroup = currentInfo.groupTitle;
@@ -163,12 +213,7 @@ async function parse(input) {
                 const groupTitle = currentInfo.groupTitle || currentGroup || 'Uncategorized';
                 const stableId = assignStreamId(currentInfo, groupTitle, trimmed, assignedIds);
 
-                channels.push({
-                    ...currentInfo,
-                    id: stableId,
-                    url: trimmed,
-                    groupTitle: groupTitle
-                });
+                channels.push(finalizeEntry(currentInfo, stableId, trimmed, groupTitle));
                 currentInfo = null;
             }
         }
@@ -224,6 +269,7 @@ async function* parseStreaming(input, batchSize = 500) {
     let currentInfo = null;
     let currentGroup = null;
     let batch = [];
+    let headerAttributes = {};
 
     let lines;
     if (typeof input === 'string') {
@@ -240,8 +286,10 @@ async function* parseStreaming(input, batchSize = 500) {
         const trimmed = line.trim();
         if (!trimmed) continue;
 
-        if (trimmed.startsWith('#EXTINF:')) {
-            currentInfo = parseExtinf(trimmed);
+        if (/^#EXTM3U\b/i.test(trimmed)) {
+            headerAttributes = parseHeader(trimmed);
+        } else if (trimmed.startsWith('#EXTINF:')) {
+            currentInfo = parseExtinf(trimmed, headerAttributes);
             if (currentInfo.groupTitle) {
                 groupsSet.add(currentInfo.groupTitle);
                 currentGroup = currentInfo.groupTitle;
@@ -257,12 +305,7 @@ async function* parseStreaming(input, batchSize = 500) {
                 const groupTitle = currentInfo.groupTitle || currentGroup || 'Uncategorized';
                 const stableId = assignStreamId(currentInfo, groupTitle, trimmed, assignedIds);
 
-                batch.push({
-                    ...currentInfo,
-                    id: stableId,
-                    url: trimmed,
-                    groupTitle: groupTitle
-                });
+                batch.push(finalizeEntry(currentInfo, stableId, trimmed, groupTitle));
                 currentInfo = null;
 
                 // Yield batch when full
@@ -370,5 +413,5 @@ async function countEntries(url) {
     });
 }
 
-module.exports = { parse, parseExtinf, fetchAndParse, parseStreaming, fetchAndParseStreaming, countEntries };
+module.exports = { parse, parseExtinf, parseAttributes, parseHeader, fetchAndParse, parseStreaming, fetchAndParseStreaming, countEntries };
 

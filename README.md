@@ -337,16 +337,31 @@ HLS is preferred. Raw MPEG-TS streams are automatically remuxed when required. R
 
 ### Catch-up from the provider archive
 
-Xtream providers can keep recent programmes of some channels in a TV archive. When a channel has one, its past programmes in the **TV Guide** show a ↺ mark. Open a programme and choose **Watch** (or **Watch from start** while it is still on) to play it on the Watch page.
+Xtream providers, and M3U playlists with catch-up attributes, can keep recent programmes of some channels in a TV archive. When a channel has one, its past programmes in the **TV Guide** show a ↺ mark. Open a programme and choose **Watch** (or **Watch from start** while it is still on) to play it on the Watch page.
 
 - The scrubber and skip buttons cover the whole programme. Positions beyond what has already loaded are requested from the provider from that point on.
 - **Watch live** switches to the same channel live.
 - How many days are available and which channels have an archive is set by the provider. NodeCast TV Plus reads it from the channel list on every sync.
 - Start times are sent in the provider's time zone, as reported by the provider. Without one, UTC is used.
-- Before playback starts, the provider's own programme list is checked for whether it kept the programme, so a refusal is shown in the programme details. This uses the provider API, not a stream connection, so it also works with accounts limited to one stream.
+- For Xtream sources, the provider's own programme list is checked before playback starts, to see whether it kept the programme, so a refusal is shown in the programme details. This uses the provider API, not a stream connection, so it also works with accounts limited to one stream.
 - Catch-up programmes are not added to the watch history.
 
-Catch-up is available for Xtream sources only. M3U playlists with catch-up attributes are not supported yet. Pausing or rewinding live TV without a provider archive is a separate feature (#437).
+**M3U playlists** describe catch-up with attributes on `#EXTINF`, or on the `#EXTM3U` line as the default for every entry:
+
+| Attribute | Meaning |
+|---|---|
+| `catchup` (or `catchup-type`) | `default`, `append`, `shift` (also `timeshift`), `flussonic` (also `flussonic-hls`), `flussonic-ts` (also `fs`) or `xc` |
+| `catchup-days` | Days the provider keeps. `tvg-rec` and the legacy `timeshift="N"` are also read. Without any of them, 1 day is assumed. At most 31 days. |
+| `catchup-source` | For `default`, the full recording URL. For `append`, the text appended to the channel URL. |
+| `catchup-correction` | Hours added to the programme times. |
+
+- `shift` appends `?utc={utc}&lutc={lutc}` to the channel URL.
+- `flussonic` turns `…/channel/index.m3u8` into `…/channel/timeshift_rel-{offset:1}.m3u8`, and `…/channel/mpegts` into `…/channel/timeshift_abs-${start}.ts`.
+- `xc` turns an Xtream-style channel URL into `/timeshift/user/pass/{duration:60}/{Y}-{m}-{d}:{H}-{M}/id.ts`.
+- Template variables are `{utc}`/`${start}`, `{utcend}`/`${end}`, `{lutc}`/`${now}`/`${timestamp}` (Unix seconds), `{duration}` and `{offset}` (seconds, `{duration:60}` and `{offset:60}` in minutes), `{Y}`, `{m}`, `{d}`, `{H}`, `{M}`, `{S}` (programme start, UTC), and formatted times such as `{utc:YmdHMS}`.
+- The recording URL is built on the server and the media proxy accepts only that exact URL. M3U has no provider API, so a programme the provider did not keep shows up as a playback error.
+
+Pausing or rewinding live TV without a provider archive is a separate feature (#437).
 
 ### Personal subtitle preferences
 

@@ -3219,7 +3219,8 @@ class WatchPage {
             throw new Error('This programme cannot be played from the archive.');
         }
         const requestedStart = programmeStart + Math.max(0, Number(offset) || 0) * 1000;
-        const result = await API.proxy.xtream.getCatchupUrl(
+        const catchupApi = channel.sourceType === 'm3u' ? API.proxy.m3u : API.proxy.xtream;
+        const result = await catchupApi.getCatchupUrl(
             channel.sourceId,
             channel.streamId,
             new Date(requestedStart).toISOString(),
@@ -3245,7 +3246,7 @@ class WatchPage {
                     ? (window.app?.epgGuide?.getProxiedImageUrl?.(channel.tvgLogo) || channel.tvgLogo)
                     : null,
                 sourceId: channel.sourceId,
-                containerExtension: 'ts',
+                containerExtension: WatchPage.catchupContainer(result.url),
                 durationSeconds: (programmeStop - programmeStart) / 1000,
                 // Providers address whole minutes, so the stream can begin
                 // shortly before the requested position.
@@ -3255,6 +3256,20 @@ class WatchPage {
                 catchup: { channel, programme, returnPage: returnPage || this.catchup?.returnPage || 'guide' }
             }
         };
+    }
+
+    /**
+     * Container of a recording URL: HLS for `.m3u8` (some M3U catch-up
+     * types), otherwise MPEG-TS like the Xtream archive.
+     */
+    static catchupContainer(url) {
+        let path = '';
+        try {
+            path = new URL(url, window.location.href).pathname;
+        } catch {
+            return 'ts';
+        }
+        return /\.m3u8$/i.test(path) ? 'm3u8' : 'ts';
     }
 
     /**

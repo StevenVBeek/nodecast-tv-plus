@@ -1017,8 +1017,14 @@ class ChannelList {
         return { groups, channels };
     }
 
-    /** Days of provider catch-up (Xtream TV archive); 0 when unavailable. */
+    /**
+     * Days of provider catch-up (Xtream TV archive, or the M3U playlist's
+     * catch-up attributes); 0 when unavailable.
+     */
     static catchupDays(item, sourceType) {
+        if (sourceType === 'm3u') {
+            return Math.max(0, Math.floor(Number(item?.catchup_days)) || 0);
+        }
         if (sourceType !== 'xtream') return 0;
         if (!(item?.tv_archive === true || Number(item?.tv_archive) === 1)) return 0;
         return Math.max(0, Math.floor(Number(item.tv_archive_duration)) || 0);

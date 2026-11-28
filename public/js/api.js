@@ -175,6 +175,13 @@ const API = {
             }
         },
 
+        m3u: {
+            getCatchupUrl: (sourceId, itemId, start, end) => {
+                const query = new URLSearchParams({ start, end });
+                return API.request('GET', `/proxy/m3u/${sourceId}/catchup/${encodeURIComponent(itemId)}?${query}`);
+            }
+        },
+
         // EPG
         epg: {
             get: (sourceId) => API.request('GET', `/proxy/epg/${sourceId}`),

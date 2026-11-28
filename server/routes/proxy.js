@@ -19,6 +19,7 @@ const { requestBasePath, withBasePath } = require('../config/basePath');
 const { redactText, redactUrl } = require('../services/urlSecurity');
 const { fetchWithPolicy } = require('../services/outboundSecurity');
 const {
+    allowIssuedMediaUrl,
     authorizeMediaUrl,
     configuredSourceUrls,
     signMediaUrl
@@ -28,6 +29,7 @@ const {
 } = require('../services/requestControls');
 const catalogueService = require('../services/catalogueService');
 const catchup = require('../services/catchup');
+const m3uCatchup = require('../services/m3uCatchup');
 
 const logSafeError = (message, err) => console.error(message, redactText(err?.stack || err));
 const MAX_HLS_MANIFEST_BYTES = 5 * 1024 * 1024;
@@ -512,6 +514,45 @@ router.get('/xtream/:sourceId/catchup/:streamId', limitUpstreamMetadata, async (
             return res.status(err.statusCode).json({ error: err.message });
         }
         logSafeError('Catch-up URL error:', err);
+        res.status(500).json({ error: 'Failed to get catch-up URL' });
+    }
+});
+
+// Catch-up for M3U entries whose playlist describes a provider archive
+// (`catchup`, `catchup-days`, `catchup-source`). Validation is shared with
+// the Xtream route. M3U has no provider API, so a recording the provider
+// did not keep only shows up as a playback error.
+router.get('/m3u/:sourceId/catchup/:itemId', limitUpstreamMetadata, async (req, res) => {
+    try {
+        const resolved = await requireLiveCatalogueSource(req, res);
+        if (!resolved) return;
+        if (resolved.source.type !== 'm3u') {
+            return res.status(404).json({ error: 'Catch-up from the playlist is available for M3U sources only' });
+        }
+
+        const channel = catalogueService.getLiveChannel(resolved.sourceId, req.params.itemId);
+        if (!channel) return res.status(404).json({ error: 'Channel not found' });
+
+        const archive = m3uCatchup.channelCatchup(channel);
+        const request = catchup.resolveRequest({
+            start: req.query.start,
+            end: req.query.end,
+            window: archive ? { days: archive.days } : null
+        });
+        const recording = m3uCatchup.buildRecordingUrl(channel, request);
+        // The recording often lives on another host than the playlist. The
+        // media proxy accepts this exact URL for a limited time.
+        allowIssuedMediaUrl(recording.url);
+        res.json({
+            url: recording.url,
+            providerStart: new Date(recording.providerStart).toISOString(),
+            minutes: request.minutes
+        });
+    } catch (err) {
+        if (err.statusCode && err.statusCode < 500) {
+            return res.status(err.statusCode).json({ error: err.message });
+        }
+        logSafeError('M3U catch-up URL error:', err);
         res.status(500).json({ error: 'Failed to get catch-up URL' });
     }
 });

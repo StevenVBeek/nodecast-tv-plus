@@ -202,6 +202,42 @@ function catchupGuideXml() {
 </tv>`;
 }
 
+// M3U provider with catch-up. The #EXTM3U header gives every entry an
+// `append` archive of two days; the second entry switches it off.
+const m3uCatchupRequests = [];
+
+function catchupPlaylist(baseUrl) {
+    return [
+        '#EXTM3U catchup="append" catchup-days="2" catchup-source="?start={utc}&end={utcend}"',
+        '#EXTINF:-1 tvg-id="m3u.archive.test" group-title="M3U Catch-up Test",M3U Archive Channel',
+        `${baseUrl}/m3u-archive/channel.ts`,
+        '#EXTINF:-1 tvg-id="m3u.plain.test" catchup="" group-title="M3U Catch-up Test",M3U Plain Channel',
+        `${baseUrl}/sample.ts`,
+        ''
+    ].join('\n');
+}
+
+// Guide for the M3U provider: a programme from 30 hours ago (outside the
+// guide's default 24-hour look-back), one that ended twenty minutes ago and
+// one on air, plus a past programme on the channel without catch-up.
+function catchupM3uGuideXml() {
+    const minute = 60 * 1000;
+    const now = Math.floor(Date.now() / minute) * minute;
+    const programme = (channel, start, stop, title) => `
+  <programme start="${xmltvTimestamp(new Date(start))}" stop="${xmltvTimestamp(new Date(stop))}" channel="${channel}">
+    <title>${title}</title>
+  </programme>`;
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<tv generator-info-name="NodeCast TV Plus tests">
+  <channel id="m3u.archive.test"><display-name>M3U Archive Channel</display-name></channel>
+  <channel id="m3u.plain.test"><display-name>M3U Plain Channel</display-name></channel>${
+    programme('m3u.archive.test', now - 30 * 60 * minute, now - 29 * 60 * minute, 'Older M3U Programme')}${
+    programme('m3u.archive.test', now - 80 * minute, now - 20 * minute, 'Archived M3U Programme')}${
+    programme('m3u.archive.test', now - 20 * minute, now + 60 * minute, 'Current M3U Programme')}${
+    programme('m3u.plain.test', now - 80 * minute, now - 20 * minute, 'Plain Past Programme')}
+</tv>`;
+}
+
 function generateMedia() {
     const ffmpegPath = resolveFFmpegPath().path;
     if (!ffmpegPath) {
@@ -370,6 +406,29 @@ async function start() {
             };
             if (pathname === '/delayed-playlist.m3u') return setTimeout(sendPlaylist, 1500);
             return sendPlaylist();
+        }
+
+        if (pathname === '/catchup-playlist.m3u') {
+            res.writeHead(200, { 'Content-Type': 'application/x-mpegURL', 'Access-Control-Allow-Origin': '*' });
+            return res.end(catchupPlaylist(baseUrl));
+        }
+        if (pathname === '/catchup-m3u-guide.xml') {
+            res.writeHead(200, { 'Content-Type': 'application/xml', 'Access-Control-Allow-Origin': '*' });
+            return res.end(catchupM3uGuideXml());
+        }
+        // The M3U channel: live without a query, the archive with ?start=&end=.
+        if (pathname === '/m3u-archive/channel.ts') {
+            if (requestUrl.searchParams.has('start')) {
+                m3uCatchupRequests.push({
+                    start: requestUrl.searchParams.get('start'),
+                    end: requestUrl.searchParams.get('end')
+                });
+            }
+            return sendFile(req, res, remuxMediaPath, 'video/mp2t');
+        }
+        if (pathname === '/m3u-catchup-requests') {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+            return res.end(JSON.stringify(m3uCatchupRequests));
         }
 
         if (pathname === '/variant-playlist.m3u') {
