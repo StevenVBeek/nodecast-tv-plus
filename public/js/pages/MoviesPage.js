@@ -12,6 +12,9 @@ class MoviesPage {
         this.searchInput = document.getElementById('movies-search');
         this.detailsPanel = document.getElementById('movie-details');
         this.detailsSummary = document.getElementById('movie-details-summary');
+        this.detailsMore = document.getElementById('movie-details-more');
+        this.detailsBackBtn = this.detailsPanel?.querySelector('.movie-back-btn') || null;
+        this.detailsReturnPage = null;
 
         this.movies = [];
         this.categories = [];
@@ -72,9 +75,7 @@ class MoviesPage {
 
         // Details view: back button, Escape, and keeping activation keys
         // away from the global player shortcuts.
-        this.detailsPanel?.querySelector('.movie-back-btn')?.addEventListener('click', () => {
-            this.hideDetails({ restoreFocus: true });
-        });
+        this.detailsBackBtn?.addEventListener('click', () => this.leaveDetails());
         this.detailsPanel?.addEventListener('keydown', (e) => {
             if ((e.key === ' ' || e.key === 'Enter') && e.target.closest?.('button, a')) {
                 e.stopPropagation();
@@ -85,8 +86,42 @@ class MoviesPage {
             if (!document.getElementById('page-movies')?.classList.contains('active')) return;
             if (e.target?.closest?.('input, textarea, select')) return;
             e.preventDefault();
-            this.hideDetails({ restoreFocus: true });
+            this.leaveDetails();
         });
+    }
+
+    /**
+     * Open the details view from another page (for example Home). Back and
+     * Escape then return to that page.
+     */
+    openDetails(movie, { returnPage = null } = {}) {
+        if (this.app?.currentPage !== 'movies') this.app?.navigateTo?.('movies');
+        this.showMovieDetails(movie, { returnPage });
+    }
+
+    leaveDetails() {
+        const returnPage = this.detailsReturnPage;
+        if (returnPage && returnPage !== 'movies' && this.app?.navigateTo) {
+            this.hideDetails();
+            this.app.navigateTo(returnPage);
+            return;
+        }
+        this.hideDetails({ restoreFocus: true });
+    }
+
+    updateBackButton() {
+        if (!this.detailsBackBtn) return;
+        const label = this.detailsReturnPage === 'home' ? 'Back to Home' : 'Back to Movies';
+        this.detailsBackBtn.textContent = '';
+        this.detailsBackBtn.append(this.backArrowIcon(), document.createTextNode(label));
+    }
+
+    backArrowIcon() {
+        const span = document.createElement('span');
+        span.className = 'vod-btn-icon';
+        span.setAttribute('aria-hidden', 'true');
+        span.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" class="icon"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>';
+        return span;
     }
 
     async show() {
@@ -415,14 +450,16 @@ class MoviesPage {
             String(current.sourceId) === String(movie.sourceId));
     }
 
-    async showMovieDetails(movie) {
+    async showMovieDetails(movie, { returnPage } = {}) {
         if (!this.detailsPanel || !this.detailsSummary || typeof VodDetails === 'undefined') {
             // Without the details view, keep the previous behaviour.
             return this.playMovie(movie);
         }
 
         const loadId = ++this.detailsLoadId;
+        if (returnPage !== undefined) this.detailsReturnPage = returnPage;
         this.currentDetails = { movie, info: null, meta: null };
+        this.updateBackButton();
 
         this.container.classList.add('hidden');
         this.detailsPanel.classList.remove('hidden');
@@ -431,6 +468,7 @@ class MoviesPage {
 
         this.renderDetails('Loading details\u2026');
         this.detailsSummary.querySelector('.vod-play-btn')?.focus({ preventScroll: true });
+        this.renderMoreFromCategory(movie, loadId);
 
         try {
             const info = await API.proxy.xtream.vodInfo(movie.sourceId, movie.stream_id);
@@ -463,15 +501,83 @@ class MoviesPage {
         VodDetails.replace(this.detailsSummary, summary);
     }
 
+    /**
+     * "More from <category>": other movies from the same provider category,
+     * from the loaded catalogue or the local catalogue API.
+     */
+    async renderMoreFromCategory(movie, loadId) {
+        if (!this.detailsMore || typeof MediaRail === 'undefined') return;
+        this.detailsMore.replaceChildren();
+        const categoryId = movie.category_id;
+        if (categoryId === undefined || categoryId === null || categoryId === '') return;
+
+        try {
+            const sameCategory = m => String(m.sourceId) === String(movie.sourceId)
+                && String(m.category_id) === String(categoryId);
+            let candidates = this.movies.filter(sameCategory);
+            if (!candidates.length) {
+                const streams = await API.proxy.xtream.vodStreams(movie.sourceId, categoryId);
+                candidates = (Array.isArray(streams) ? streams : [])
+                    .map(m => ({ ...m, sourceId: movie.sourceId, id: `${movie.sourceId}:${m.stream_id}` }));
+            }
+            let categoryName = this.categories.find(c => String(c.sourceId) === String(movie.sourceId)
+                && String(c.category_id) === String(categoryId))?.category_name;
+            if (!categoryName) {
+                const categories = await API.proxy.xtream.vodCategories(movie.sourceId).catch(() => []);
+                categoryName = (Array.isArray(categories) ? categories : [])
+                    .find(c => String(c.category_id) === String(categoryId))?.category_name;
+            }
+            if (loadId !== this.detailsLoadId || !this.isCurrentDetails(movie)) return;
+
+            const others = candidates
+                .filter(m => String(m.stream_id) !== String(movie.stream_id))
+                .sort((a, b) => (Number(b.added) || 0) - (Number(a.added) || 0))
+                .slice(0, 24);
+            if (!others.length) return;
+
+            const title = categoryName ? `More from ${VodDetails.text(categoryName, 80)}` : 'More like this';
+            const rail = MediaRail.createRail({
+                id: 'movie-details-more-section',
+                listId: 'movie-details-more-list',
+                title,
+                headingTag: 'h4',
+                className: 'vod-more-rail',
+                listClassName: 'poster-row'
+            });
+            MediaRail.fill(rail.list, others.map(other => {
+                const meta = VodDetails.normalize('movie', other, {});
+                const subtitle = [meta.year, meta.ratingTen !== null ? `${meta.ratingTen}/10` : ''].filter(Boolean).join(' \u00B7 ');
+                return MediaRail.posterCard({
+                    title: meta.title,
+                    subtitle,
+                    image: other.stream_icon || other.cover,
+                    dataset: { movieId: other.stream_id, sourceId: other.sourceId },
+                    ariaLabel: `${meta.title}${subtitle ? `, ${subtitle}` : ''}. Show details`,
+                    onSelect: () => {
+                        this.showMovieDetails(other);
+                        this.detailsPanel.scrollTo?.({ top: 0 });
+                    }
+                });
+            }));
+            this.detailsMore.appendChild(rail.section);
+            rail.update();
+        } catch (err) {
+            if (loadId !== this.detailsLoadId) return;
+            console.warn('[Movies] More from category unavailable:', err.message);
+        }
+    }
+
     hideDetails({ restoreFocus = false } = {}) {
         const movie = this.currentDetails?.movie;
         this.detailsLoadId++;
         this.currentDetails = null;
+        this.detailsReturnPage = null;
         if (!this.detailsPanel) return;
         const hadFocus = this.detailsPanel.contains(document.activeElement);
         this.detailsPanel.classList.add('hidden');
         this.detailsPanel.setAttribute('aria-hidden', 'true');
         this.detailsSummary?.replaceChildren();
+        this.detailsMore?.replaceChildren();
         this.container?.classList.remove('hidden');
         if (movie && (restoreFocus || hadFocus)) {
             this.findCard(movie)?.focus();
@@ -484,7 +590,7 @@ class MoviesPage {
             card.dataset.sourceId === String(movie.sourceId)) || null;
     }
 
-    async playMovie(movie, meta = null) {
+    async playMovie(movie, meta = null, { returnPage } = {}) {
         try {
             // Get stream URL for movie using the actual container extension from API
             // Xtream API returns container_extension (e.g., 'mp4', 'mkv', 'avi')
@@ -505,7 +611,8 @@ class MoviesPage {
                         sourceId: movie.sourceId,
                         categoryId: movie.category_id,
                         containerExtension: container,
-                        duration: movie.duration_secs ?? movie.duration ?? (meta?.runtimeSeconds || undefined)
+                        duration: movie.duration_secs ?? movie.duration ?? (meta?.runtimeSeconds || undefined),
+                        returnPage: returnPage || undefined
                     }, result.url);
                 }
             }

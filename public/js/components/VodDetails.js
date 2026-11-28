@@ -302,8 +302,92 @@
         return node;
     }
 
+    function icon(name) {
+        const icons = (typeof Icons !== 'undefined' && Icons) || {};
+        const node = setIcon(element('span', 'vod-btn-icon'), icons[name]);
+        node.setAttribute('aria-hidden', 'true');
+        return node;
+    }
+
     /**
-     * Render the information block.
+     * Image URL for display. Validated http(s) provider images are loaded
+     * through the application's image proxy (as the Home rows already do),
+     * so the browser only talks to NodeCast and mixed content is avoided.
+     */
+    function imageSrc(value) {
+        const url = safeImageUrl(value);
+        if (!url) return '';
+        if (typeof NodeCastUrl !== 'undefined' && NodeCastUrl?.resolve) {
+            return NodeCastUrl.resolve(`/api/proxy/image?url=${encodeURIComponent(url)}`);
+        }
+        return url;
+    }
+
+    function setImage(img, value, fallback) {
+        const src = imageSrc(value);
+        img.decoding = 'async';
+        if (fallback) {
+            img.addEventListener('error', () => {
+                if (!img.src.endsWith(fallback)) img.src = fallback;
+            });
+        }
+        img.src = src || fallback || '';
+        return Boolean(src);
+    }
+
+    const plotObservers = new Set();
+    function updatePlotToggle(plot, toggle) {
+        if (!plot.isConnected) return;
+        if (plot.classList.contains('is-expanded')) {
+            toggle.classList.remove('hidden');
+            return;
+        }
+        const overflowing = plot.scrollHeight > plot.clientHeight + 2;
+        toggle.classList.toggle('hidden', !overflowing);
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('resize', () => {
+            for (const entry of Array.from(plotObservers)) {
+                if (!entry.plot.isConnected) plotObservers.delete(entry);
+                else updatePlotToggle(entry.plot, entry.toggle);
+            }
+        });
+    }
+
+    function metaRow(meta) {
+        const list = element('ul', 'vod-details-facts');
+        list.setAttribute('aria-label', 'Details');
+        const items = facts(meta);
+        const add = (fact) => {
+            const item = element('li', `vod-fact vod-fact-${fact.id}`);
+            if (fact.id === 'rating') {
+                item.classList.add('vod-rating-badge');
+                item.appendChild(icon('star'));
+            }
+            const label = element('span', null, fact.text);
+            if (fact.label) {
+                label.setAttribute('aria-hidden', 'true');
+                item.appendChild(element('span', 'sr-only', fact.label));
+            }
+            item.appendChild(label);
+            list.appendChild(item);
+        };
+        const year = items.find(fact => fact.id === 'year');
+        if (year) add(year);
+        if (meta.genres.length) {
+            const item = element('li', 'vod-fact vod-fact-genre');
+            meta.genres.slice(0, 3).forEach((genre, index) => {
+                if (index) item.appendChild(document.createTextNode(', '));
+                item.appendChild(element('span', 'vod-genre', genre));
+            });
+            list.appendChild(item);
+        }
+        items.filter(fact => fact.id !== 'year').forEach(add);
+        return list.childElementCount ? list : null;
+    }
+
+    /**
+     * Render the information hero.
      * @param {Object} meta normalize() result
      * @param {Object} options
      *   idPrefix    unique prefix for element IDs
@@ -314,7 +398,6 @@
      *   status      optional status text (loading/unavailable)
      */
     function render(meta, options = {}) {
-        const icons = (typeof Icons !== 'undefined' && Icons) || {};
         const prefix = options.idPrefix || `vod-details-${meta.kind}`;
         const ids = {
             title: options.ids?.title || `${prefix}-title`,
@@ -322,36 +405,33 @@
             poster: options.ids?.poster || `${prefix}-poster`
         };
 
-        const root = element('section', `vod-details-summary vod-details-${meta.kind}`);
+        const root = element('section', `vod-details-summary vod-hero vod-details-${meta.kind}`);
         root.setAttribute('aria-labelledby', ids.title);
         root.dataset.kind = meta.kind;
+        root.classList.add(meta.backdrop ? 'has-backdrop' : 'no-backdrop');
 
-        if (meta.backdrop) {
-            const backdrop = element('div', 'vod-details-backdrop');
-            backdrop.setAttribute('aria-hidden', 'true');
-            const image = element('img');
+        // Full-bleed artwork: the backdrop, or a blurred poster without one.
+        const media = element('div', 'vod-hero-media');
+        media.setAttribute('aria-hidden', 'true');
+        const art = meta.backdrop || meta.poster;
+        if (art) {
+            const image = element('img', meta.backdrop ? 'vod-hero-backdrop' : 'vod-hero-backdrop is-poster-art');
             image.alt = '';
-            image.decoding = 'async';
-            image.referrerPolicy = 'no-referrer';
-            image.addEventListener('error', () => backdrop.remove(), { once: true });
-            image.src = meta.backdrop;
-            backdrop.appendChild(image);
-            root.appendChild(backdrop);
+            image.addEventListener('error', () => image.remove(), { once: true });
+            setImage(image, art);
+            media.appendChild(image);
         }
+        media.appendChild(element('div', 'vod-hero-scrim'));
+        root.appendChild(media);
 
-        const body = element('div', 'vod-details-body');
+        const inner = element('div', 'vod-hero-inner');
         const poster = element('img', 'vod-details-poster');
         poster.id = ids.poster;
         poster.alt = `Poster for ${meta.title}`;
-        poster.decoding = 'async';
-        poster.referrerPolicy = 'no-referrer';
-        poster.addEventListener('error', () => {
-            if (!poster.src.endsWith(PLACEHOLDER_IMAGE)) poster.src = PLACEHOLDER_IMAGE;
-        });
-        poster.src = meta.poster || PLACEHOLDER_IMAGE;
-        body.appendChild(poster);
+        setImage(poster, meta.poster, PLACEHOLDER_IMAGE);
+        inner.appendChild(poster);
 
-        const main = element('div', 'vod-details-main');
+        const main = element('div', 'vod-details-main vod-hero-info');
         const heading = element('h3', 'vod-details-title', meta.title);
         heading.id = ids.title;
         heading.tabIndex = -1;
@@ -359,44 +439,15 @@
         if (meta.originalTitle) {
             main.appendChild(element('p', 'vod-details-original', `Original title: ${meta.originalTitle}`));
         }
-
-        const factItems = facts(meta);
-        if (factItems.length) {
-            const list = element('ul', 'vod-details-facts');
-            list.setAttribute('aria-label', 'Details');
-            for (const fact of factItems) {
-                const item = element('li', `vod-fact vod-fact-${fact.id}`);
-                if (fact.id === 'rating') {
-                    const star = setIcon(element('span', 'vod-fact-icon'), icons.star);
-                    star.setAttribute('aria-hidden', 'true');
-                    item.appendChild(star);
-                }
-                const label = element('span', null, fact.text);
-                if (fact.label) {
-                    label.setAttribute('aria-hidden', 'true');
-                    item.appendChild(element('span', 'sr-only', fact.label));
-                }
-                item.appendChild(label);
-                list.appendChild(item);
-            }
-            main.appendChild(list);
-        }
-
-        if (meta.genres.length) {
-            const genres = element('ul', 'vod-details-genres');
-            genres.setAttribute('aria-label', 'Genres');
-            for (const genre of meta.genres) genres.appendChild(element('li', 'vod-genre', genre));
-            main.appendChild(genres);
-        }
+        const metaList = metaRow(meta);
+        if (metaList) main.appendChild(metaList);
 
         const actions = element('div', 'vod-details-actions');
         if (options.playLabel && typeof options.onPlay === 'function') {
             const play = element('button', 'btn btn-primary vod-play-btn');
             play.type = 'button';
             play.dataset.action = 'play';
-            const icon = setIcon(element('span', 'vod-btn-icon'), icons.play);
-            icon.setAttribute('aria-hidden', 'true');
-            play.append(icon, element('span', null, options.playLabel));
+            play.append(icon('play'), element('span', null, options.playLabel));
             play.addEventListener('click', event => {
                 event.preventDefault();
                 options.onPlay();
@@ -404,7 +455,7 @@
             actions.appendChild(play);
         }
         if (options.favorite && typeof options.favorite.onToggle === 'function') {
-            const favorite = element('button', 'btn btn-secondary vod-favorite-btn');
+            const favorite = element('button', 'vod-icon-btn vod-favorite-btn');
             favorite.type = 'button';
             favorite.dataset.action = 'favorite';
             applyFavoriteState(favorite, Boolean(options.favorite.active));
@@ -415,7 +466,9 @@
             actions.appendChild(favorite);
         }
         for (const link of links(meta)) {
-            const anchor = element('a', `btn btn-secondary vod-link vod-link-${link.id}`, link.label);
+            const anchor = element('a', `vod-icon-btn vod-link vod-link-${link.id}`);
+            if (link.id === 'trailer') anchor.appendChild(icon('play'));
+            anchor.appendChild(element('span', null, link.label));
             anchor.href = link.url;
             anchor.target = '_blank';
             anchor.rel = 'noopener noreferrer';
@@ -425,11 +478,32 @@
             anchor.setAttribute('aria-label', `${link.description} (opens in a new tab)`);
             actions.appendChild(anchor);
         }
-        if (actions.childElementCount) main.appendChild(actions);
 
-        const plot = element('p', 'vod-details-plot', meta.plot || (options.status ? '' : 'No description available.'));
+        const plotText = meta.plot || (options.status ? '' : 'No description available.');
+        const plot = element('p', 'vod-details-plot is-clamped', plotText);
         plot.id = ids.plot;
         main.appendChild(plot);
+        if (plotText) {
+            const more = element('button', 'vod-plot-more hidden', 'More');
+            more.type = 'button';
+            more.dataset.action = 'more';
+            more.setAttribute('aria-controls', ids.plot);
+            more.setAttribute('aria-expanded', 'false');
+            more.addEventListener('click', () => {
+                const expanded = plot.classList.toggle('is-expanded');
+                plot.classList.toggle('is-clamped', !expanded);
+                more.textContent = expanded ? 'Less' : 'More';
+                more.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            });
+            main.appendChild(more);
+            const entry = { plot, toggle: more };
+            plotObservers.add(entry);
+            const check = () => updatePlotToggle(plot, more);
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(check);
+            setTimeout(check, 250);
+        }
+
+        if (actions.childElementCount) main.appendChild(actions);
 
         const credits = [
             ['Director', meta.director],
@@ -451,19 +525,21 @@
         if (!options.status) status.classList.add('hidden');
         main.appendChild(status);
 
-        body.appendChild(main);
-        root.appendChild(body);
+        inner.appendChild(main);
+        root.appendChild(inner);
         return root;
     }
 
     function applyFavoriteState(button, active) {
         const icons = (typeof Icons !== 'undefined' && Icons) || {};
+        const label = active ? 'In Favorites' : 'Add to Favorites';
         button.classList.toggle('active', active);
         button.setAttribute('aria-pressed', active ? 'true' : 'false');
+        button.title = active ? 'Remove from Favorites' : 'Add to Favorites';
         button.textContent = '';
-        const icon = setIcon(element('span', 'vod-btn-icon fav-icon'), active ? icons.favorite : icons.favoriteOutline);
-        icon.setAttribute('aria-hidden', 'true');
-        button.append(icon, element('span', null, active ? 'In Favorites' : 'Add to Favorites'));
+        const glyph = setIcon(element('span', 'vod-btn-icon fav-icon'), active ? icons.favorite : icons.favoriteOutline);
+        glyph.setAttribute('aria-hidden', 'true');
+        button.append(glyph, element('span', 'vod-icon-label', label));
     }
 
     /**
@@ -474,7 +550,9 @@
         const focusedAction = active && container.contains(active)
             ? (active.dataset?.action || (active.classList?.contains('vod-details-title') ? 'title' : ''))
             : '';
+        const keepExpanded = container.querySelector('.vod-details-plot.is-expanded') !== null;
         container.replaceChildren(next);
+        if (keepExpanded) container.querySelector('.vod-plot-more')?.click();
         if (!focusedAction) return;
         const target = focusedAction === 'title'
             ? container.querySelector('.vod-details-title')
@@ -489,6 +567,8 @@
         render,
         replace,
         applyFavoriteState,
+        imageSrc,
+        setImage,
         cleanTitle,
         formatRuntime,
         safeImageUrl,

@@ -393,7 +393,7 @@ class WatchPage {
         this.resumeTime = content.resumeTime || 0;
         this.pendingSeekProgress = null;
         this.containerExtension = content.containerExtension || 'mp4';
-        this.returnPage = content.type === 'movie' ? 'movies' : 'series';
+        this.returnPage = content.returnPage || (content.type === 'movie' ? 'movies' : 'series');
         this.sourceUrl = streamUrl;
         this.playbackQuality = 'auto';
         this.updateQualityMenu();

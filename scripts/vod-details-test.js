@@ -136,3 +136,28 @@ assert.equal(VodDetails.formatRuntime(2 * 3600), '2h');
 assert.equal(VodDetails.formatRuntime(0), '');
 
 console.log('VOD details tests passed.');
+
+// Catalogue rows from /api/channels/recent and /top-rated become page items.
+const MediaRail = require('../public/js/components/MediaRail');
+const movieRow = MediaRail.fromCatalogueRow({
+    type: 'movie', item_id: '41877', source_id: 6, name: 'Riddick', stream_icon: 'https://image.example.test/p.jpg',
+    rating: 6.5, category_id: '267', container_extension: 'mkv', data: '{"rating_5based":3.3}'
+});
+assert.deepEqual(
+    { kind: movieRow.kind, id: movieRow.item.stream_id, sourceId: movieRow.item.sourceId, category: movieRow.item.category_id,
+        container: movieRow.item.container_extension, icon: movieRow.item.stream_icon, five: movieRow.item.rating_5based },
+    { kind: 'movie', id: '41877', sourceId: 6, category: '267', container: 'mkv', icon: 'https://image.example.test/p.jpg', five: 3.3 }
+);
+const seriesRow = MediaRail.fromCatalogueRow({
+    type: 'series', item_id: '4', source_id: '6', name: 'Show', data: { plot: 'P', cover: 'https://image.example.test/c.jpg' }
+});
+assert.equal(seriesRow.kind, 'series');
+assert.equal(seriesRow.item.series_id, '4');
+assert.equal(seriesRow.item.sourceId, 6);
+assert.equal(seriesRow.item.cover, 'https://image.example.test/c.jpg');
+assert.equal(MediaRail.fromCatalogueRow({ type: 'live', item_id: '1', source_id: 1 }), null);
+assert.equal(MediaRail.fromCatalogueRow({ type: 'movie', item_id: '1', source_id: 'x' }), null);
+assert.equal(MediaRail.fromCatalogueRow({ type: 'movie', item_id: '1', source_id: 1, data: '{broken' }).item.name, '');
+assert.equal(MediaRail.itemKey('series', seriesRow.item), 'series:6:4');
+
+console.log('Media rail tests passed.');

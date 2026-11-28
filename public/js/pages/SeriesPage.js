@@ -15,6 +15,10 @@ class SeriesPage {
         this.detailsSummary = document.getElementById('series-details-summary');
         this.detailsLoadId = 0;
         this.currentSeriesInfo = null;
+        this.detailsBackBtn = this.detailsPanel?.querySelector('.series-back-btn') || null;
+        this.detailsReturnPage = null;
+        this.selectedSeason = null;
+        this.autoplayPending = false;
 
         this.seriesList = [];
         this.categories = [];
@@ -56,9 +60,7 @@ class SeriesPage {
         });
 
         // Back button
-        document.querySelector('.series-back-btn')?.addEventListener('click', () => {
-            this.hideDetails({ restoreFocus: true });
-        });
+        this.detailsBackBtn?.addEventListener('click', () => this.leaveDetails());
 
         // Keep activation keys in the details view away from the global
         // player shortcuts, and let Escape return to the grid.
@@ -72,7 +74,7 @@ class SeriesPage {
             if (!document.getElementById('page-series')?.classList.contains('active')) return;
             if (e.target?.closest?.('input, textarea, select')) return;
             e.preventDefault();
-            this.hideDetails({ restoreFocus: true });
+            this.leaveDetails();
         });
 
         // Set up IntersectionObserver for lazy loading
@@ -405,7 +407,37 @@ class SeriesPage {
             String(this.currentSeries.sourceId) === String(series.sourceId));
     }
 
-    async showSeriesDetails(series) {
+    /**
+     * Open the details view from another page (for example Home). Back and
+     * Escape then return to that page; autoplay starts the first episode
+     * once the episode list has loaded.
+     */
+    openDetails(series, { returnPage = null, autoplay = false } = {}) {
+        if (this.app?.currentPage !== 'series') this.app?.navigateTo?.('series');
+        this.showSeriesDetails(series, { returnPage, autoplay });
+    }
+
+    leaveDetails() {
+        const returnPage = this.detailsReturnPage;
+        if (returnPage && returnPage !== 'series' && this.app?.navigateTo) {
+            this.hideDetails();
+            this.app.navigateTo(returnPage);
+            return;
+        }
+        this.hideDetails({ restoreFocus: true });
+    }
+
+    updateBackButton() {
+        if (!this.detailsBackBtn) return;
+        const label = this.detailsReturnPage === 'home' ? 'Back to Home' : 'Back to Series';
+        const icon = document.createElement('span');
+        icon.className = 'vod-btn-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" class="icon"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>';
+        this.detailsBackBtn.replaceChildren(icon, document.createTextNode(label));
+    }
+
+    async showSeriesDetails(series, { returnPage, autoplay = false } = {}) {
         if (!this.container || !this.detailsPanel || !this.seasonsContainer || !this.detailsSummary ||
             typeof VodDetails === 'undefined') {
             console.error('[Series] Details panel is unavailable');
@@ -413,8 +445,12 @@ class SeriesPage {
         }
 
         const loadId = ++this.detailsLoadId;
+        if (returnPage !== undefined) this.detailsReturnPage = returnPage;
+        this.autoplayPending = Boolean(autoplay);
+        if (!this.isCurrentSeries(series)) this.selectedSeason = null;
         this.currentSeries = series;
         this.currentSeriesInfo = null;
+        this.updateBackButton();
 
         // Show details panel
         this.container.classList.add('hidden');
@@ -445,6 +481,11 @@ class SeriesPage {
 
             this.renderSeasons(series, info);
             this.renderSummary('');
+            if (this.autoplayPending) {
+                this.autoplayPending = false;
+                const first = this.firstEpisodeButton();
+                if (first) this.playEpisode(first);
+            }
         } catch (err) {
             if (loadId !== this.detailsLoadId || !this.isCurrentSeries(series)) return;
             console.error('Error loading series info:', err);
@@ -472,8 +513,7 @@ class SeriesPage {
         if (!this.currentSeries || !this.detailsSummary) return;
         const series = this.currentSeries;
         const meta = VodDetails.normalize('series', series, this.currentSeriesInfo || {});
-        const firstEpisode = this.seasonsContainer?.querySelector('.season-group:not([data-season="0"]) .episode-item')
-            || this.seasonsContainer?.querySelector('.episode-item');
+        const firstEpisode = this.firstEpisodeButton();
 
         const summary = VodDetails.render(meta, {
             idPrefix: 'series-details',
@@ -491,75 +531,177 @@ class SeriesPage {
         VodDetails.replace(this.detailsSummary, summary);
     }
 
+    firstEpisodeButton() {
+        return this.seasonsContainer?.querySelector('.season-group:not([data-season="0"]) .episode-item')
+            || this.seasonsContainer?.querySelector('.episode-item');
+    }
+
+    seasonLabel(seasonNum) {
+        return String(seasonNum) === '0' ? 'Specials' : `Season ${seasonNum}`;
+    }
+
+    /**
+     * Seasons as a row of tabs with a panel of episode cards per season.
+     */
     renderSeasons(series, info) {
-        const fragment = document.createDocumentFragment();
+        const seasons = this.sortedSeasons(info);
+        const regular = seasons.find(season => String(season) !== '0') ?? seasons[0];
+        const selected = seasons.includes(this.selectedSeason) ? this.selectedSeason : regular;
+        const seriesPoster = VodDetails.normalize('series', series, info || {}).poster;
 
-        this.sortedSeasons(info).forEach(seasonNum => {
+        const section = document.createElement('section');
+        section.className = 'vod-seasons';
+        section.setAttribute('aria-labelledby', 'series-seasons-heading');
+        const heading = document.createElement('h4');
+        heading.className = 'vod-section-title';
+        heading.id = 'series-seasons-heading';
+        heading.textContent = 'Seasons & Episodes';
+        section.appendChild(heading);
+
+        const tabs = document.createElement('div');
+        tabs.className = 'season-tabs';
+        tabs.setAttribute('role', 'tablist');
+        tabs.setAttribute('aria-label', 'Seasons');
+        section.appendChild(tabs);
+
+        const panels = [];
+        const tabButtons = [];
+        seasons.forEach(seasonNum => {
             const episodes = info.episodes[seasonNum];
-            const group = document.createElement('div');
-            group.className = 'season-group';
-            group.dataset.season = String(seasonNum);
+            const safeId = String(seasonNum).replace(/[^A-Za-z0-9_-]/g, '');
+            const isSelected = seasonNum === selected;
 
-            const listId = `series-season-${String(seasonNum).replace(/[^A-Za-z0-9_-]/g, '')}-episodes`;
-            const header = document.createElement('button');
-            header.type = 'button';
-            header.className = 'season-header';
-            header.setAttribute('aria-expanded', 'true');
-            header.setAttribute('aria-controls', listId);
-            const expander = document.createElement('span');
-            expander.className = 'season-expander';
-            expander.setAttribute('aria-hidden', 'true');
-            expander.innerHTML = Icons.chevronDown; // static application icon
+            const tab = document.createElement('button');
+            tab.type = 'button';
+            tab.className = 'season-tab';
+            tab.id = `series-season-${safeId}-tab`;
+            tab.dataset.season = String(seasonNum);
+            tab.setAttribute('role', 'tab');
+            tab.setAttribute('aria-controls', `series-season-${safeId}-episodes`);
+            tab.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            tab.tabIndex = isSelected ? 0 : -1;
             const name = document.createElement('span');
             name.className = 'season-name';
-            name.textContent = `Season ${seasonNum} (${episodes.length} episodes)`;
-            header.append(expander, name);
-            header.addEventListener('click', () => {
-                const collapsed = group.classList.toggle('collapsed');
-                header.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-            });
+            name.textContent = this.seasonLabel(seasonNum);
+            const count = document.createElement('span');
+            count.className = 'season-count';
+            count.textContent = String(episodes.length);
+            count.setAttribute('aria-label', `${episodes.length} episodes`);
+            tab.append(name, count);
+            tabs.appendChild(tab);
+            tabButtons.push(tab);
 
-            const list = document.createElement('div');
-            list.className = 'episode-list';
-            list.id = listId;
+            const group = document.createElement('div');
+            group.className = 'season-group episode-list';
+            group.id = `series-season-${safeId}-episodes`;
+            group.dataset.season = String(seasonNum);
+            group.setAttribute('role', 'tabpanel');
+            group.setAttribute('aria-labelledby', tab.id);
+            group.hidden = !isSelected;
 
-            episodes.forEach(ep => {
-                const episodeNum = VodDetails.text(ep?.episode_num, 10) || '1';
-                const title = VodDetails.text(ep?.title, 300) || `Episode ${episodeNum}`;
-                const item = document.createElement('button');
-                item.type = 'button';
-                item.className = 'episode-item';
-                item.dataset.episodeId = String(ep?.id ?? '');
-                item.dataset.sourceId = String(series.sourceId);
-                item.dataset.container = VodDetails.text(ep?.container_extension, 10).replace(/[^A-Za-z0-9]/g, '') || 'mp4';
-                item.dataset.season = String(seasonNum);
-                item.dataset.episodeNum = episodeNum;
-
-                const number = document.createElement('span');
-                number.className = 'episode-number';
-                number.textContent = `E${episodeNum}`;
-                const titleEl = document.createElement('span');
-                titleEl.className = 'episode-title';
-                titleEl.textContent = title;
-                const duration = document.createElement('span');
-                duration.className = 'episode-duration';
-                duration.textContent = VodDetails.text(ep?.duration, 20);
-                item.append(number, titleEl, duration);
-                item.setAttribute('aria-label', `Play season ${seasonNum}, episode ${episodeNum}: ${title}`);
-                item.addEventListener('click', () => this.playEpisode(item));
-                list.appendChild(item);
-            });
-
-            group.append(header, list);
-            fragment.appendChild(group);
+            episodes.forEach(ep => group.appendChild(this.createEpisodeCard(series, seasonNum, ep, seriesPoster)));
+            panels.push(group);
         });
 
-        this.seasonsContainer.replaceChildren(fragment);
+        const select = (tab, focus) => {
+            for (const other of tabButtons) {
+                const active = other === tab;
+                other.setAttribute('aria-selected', active ? 'true' : 'false');
+                other.tabIndex = active ? 0 : -1;
+            }
+            for (const panel of panels) panel.hidden = panel.dataset.season !== tab.dataset.season;
+            this.selectedSeason = tab.dataset.season;
+            if (focus) tab.focus();
+            tab.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        };
+        tabButtons.forEach((tab, index) => {
+            tab.addEventListener('click', () => select(tab, false));
+            tab.addEventListener('keydown', event => {
+                let next = null;
+                if (event.key === 'ArrowRight') next = tabButtons[(index + 1) % tabButtons.length];
+                else if (event.key === 'ArrowLeft') next = tabButtons[(index - 1 + tabButtons.length) % tabButtons.length];
+                else if (event.key === 'Home') next = tabButtons[0];
+                else if (event.key === 'End') next = tabButtons[tabButtons.length - 1];
+                if (!next) return;
+                event.preventDefault();
+                event.stopPropagation();
+                select(next, true);
+            });
+        });
+
+        section.append(...panels);
+        this.seasonsContainer.replaceChildren(section);
+    }
+
+    createEpisodeCard(series, seasonNum, ep, fallbackImage) {
+        const episodeNum = VodDetails.text(ep?.episode_num, 10) || '1';
+        const title = VodDetails.text(ep?.title, 300) || `Episode ${episodeNum}`;
+        const epInfo = ep?.info && typeof ep.info === 'object' && !Array.isArray(ep.info) ? ep.info : {};
+        const plot = VodDetails.text(epInfo.plot || epInfo.description, 400);
+        const durationSeconds = (typeof VodDuration !== 'undefined' && VodDuration.fromContent)
+            ? VodDuration.fromContent({ duration_secs: epInfo.duration_secs, duration: epInfo.duration || ep?.duration })
+            : 0;
+        const duration = durationSeconds ? VodDetails.formatRuntime(durationSeconds) : VodDetails.text(ep?.duration, 20);
+
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'episode-item episode-card';
+        item.dataset.episodeId = String(ep?.id ?? '');
+        item.dataset.sourceId = String(series.sourceId);
+        item.dataset.container = VodDetails.text(ep?.container_extension, 10).replace(/[^A-Za-z0-9]/g, '') || 'mp4';
+        item.dataset.season = String(seasonNum);
+        item.dataset.episodeNum = episodeNum;
+        item.setAttribute('aria-label', `Play season ${seasonNum}, episode ${episodeNum}: ${title}`);
+
+        const thumb = document.createElement('span');
+        thumb.className = 'episode-thumb';
+        thumb.setAttribute('aria-hidden', 'true');
+        const img = document.createElement('img');
+        img.alt = '';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        const src = VodDetails.imageSrc(epInfo.movie_image) || VodDetails.imageSrc(fallbackImage);
+        if (src) {
+            img.addEventListener('error', () => img.remove(), { once: true });
+            img.src = src;
+            thumb.appendChild(img);
+        }
+        const play = document.createElement('span');
+        play.className = 'episode-thumb-play';
+        play.innerHTML = Icons.play; // static application icon
+        thumb.appendChild(play);
+
+        const body = document.createElement('span');
+        body.className = 'episode-body';
+        const number = document.createElement('span');
+        number.className = 'episode-number';
+        number.textContent = `S${seasonNum} E${episodeNum}`;
+        const titleEl = document.createElement('span');
+        titleEl.className = 'episode-title';
+        titleEl.textContent = title;
+        const durationEl = document.createElement('span');
+        durationEl.className = 'episode-duration';
+        durationEl.textContent = duration;
+        const head = document.createElement('span');
+        head.className = 'episode-head';
+        head.append(number, durationEl);
+        body.append(head, titleEl);
+        if (plot) {
+            const plotEl = document.createElement('span');
+            plotEl.className = 'episode-plot';
+            plotEl.textContent = plot;
+            body.appendChild(plotEl);
+        }
+        item.append(thumb, body);
+        item.addEventListener('click', () => this.playEpisode(item));
+        return item;
     }
 
     hideDetails({ restoreFocus = false } = {}) {
         const series = this.currentSeries;
         this.detailsLoadId++;
+        this.detailsReturnPage = null;
+        this.autoplayPending = false;
         if (this.detailsPanel) {
             const hadFocus = this.detailsPanel.contains(document.activeElement);
             this.detailsPanel.classList.add('hidden');

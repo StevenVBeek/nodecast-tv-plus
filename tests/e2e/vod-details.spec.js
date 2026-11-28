@@ -54,7 +54,8 @@ async function openHarness(page) {
                     rating: 6.5,
                     country: 'United States of America',
                     tmdb_id: 2789,
-                    youtube_trailer: 'cSqQxoT3wMQ'
+                    youtube_trailer: 'cSqQxoT3wMQ',
+                    backdrop_path: ['https://image.example.test/riddick-backdrop.jpg']
                 },
                 movie_data: { stream_id: 41877, container_extension: 'mkv' }
             },
@@ -103,6 +104,10 @@ async function openHarness(page) {
                             1: [
                                 { id: '1701', episode_num: 1, title: 'Episode One', duration: '00:11:05', container_extension: 'mkv' },
                                 { id: '1702', episode_num: 2, title: window.harnessHostile, duration: '00:11:05', container_extension: 'mkv' }
+                            ],
+                            2: [
+                                { id: '1801', episode_num: 1, title: 'Season Two Opener', container_extension: 'mkv',
+                                    info: { plot: 'The second season begins.', duration_secs: 1500, movie_image: 'javascript:alert(1)' } }
                             ]
                         }
                     }),
@@ -128,8 +133,8 @@ async function openHarness(page) {
         };
     });
     await page.evaluate(hostile => { window.harnessHostile = hostile; }, HOSTILE);
-    for (const script of ['js/icons.js', 'js/components/VodDuration.js', 'js/components/VodDetails.js',
-        'js/pages/MoviesPage.js', 'js/pages/SeriesPage.js']) {
+    for (const script of ['js/basePath.js', 'js/icons.js', 'js/components/VodDuration.js', 'js/components/VodDetails.js',
+        'js/components/MediaRail.js', 'js/pages/MoviesPage.js', 'js/pages/SeriesPage.js']) {
         await page.addScriptTag({ path: path.join(publicDir, script) });
     }
 }
@@ -308,18 +313,31 @@ test('series details show metadata, keyboard-operable seasons and a play action'
     await expect(page.locator('#series-details .vod-genre')).toHaveText(['Family', 'Animation']);
     await expect(page.locator('#series-details .vod-link-imdb')).toHaveAttribute('href',
         'https://www.imdb.com/find/?q=Controlled%20Series%201990&s=tt&ttype=tv');
-    await expect(page.locator('.episode-item')).toHaveCount(2);
+    await expect(page.locator('.episode-item')).toHaveCount(3);
+    await expect(page.locator('.episode-item:visible')).toHaveCount(2);
     await expect(page.locator('.episode-item').nth(1).locator('.episode-title')).toHaveText(HOSTILE);
     expect(await page.evaluate(() => window.__injected)).toBeUndefined();
 
-    const header = page.locator('.season-header');
-    await expect(header).toHaveAttribute('aria-expanded', 'true');
-    await header.focus();
-    await page.keyboard.press('Enter');
-    await expect(header).toHaveAttribute('aria-expanded', 'false');
-    await expect(page.locator('.episode-item').first()).toBeHidden();
-    await page.keyboard.press(' ');
-    await expect(header).toHaveAttribute('aria-expanded', 'true');
+    // Seasons are tabs: arrow keys move between them and show their episodes.
+    const tabs = page.locator('.season-tab');
+    await expect(tabs).toHaveCount(2);
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.nth(0).locator('.season-name')).toHaveText('Season 1');
+    await tabs.nth(0).focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(tabs.nth(1)).toBeFocused();
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.nth(0)).toHaveAttribute('tabindex', '-1');
+    const seasonTwo = page.locator('.episode-item:visible');
+    await expect(seasonTwo).toHaveCount(1);
+    await expect(seasonTwo.locator('.episode-number')).toHaveText('S2 E1');
+    await expect(seasonTwo.locator('.episode-plot')).toHaveText('The second season begins.');
+    await expect(seasonTwo.locator('.episode-duration')).toHaveText('25 min');
+    expect(await seasonTwo.locator('img').count(), 'unsafe episode images fall back to the series art').toBeLessThanOrEqual(1);
+    expect(await seasonTwo.locator('img').evaluateAll(images => images.map(image => image.getAttribute('src'))))
+        .not.toContainEqual(expect.stringContaining('javascript:'));
+    await page.keyboard.press('Home');
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
 
     const play = page.locator('#series-details .vod-play-btn');
     await expect(play).toHaveText('Play S1 E1');
@@ -360,3 +378,89 @@ test.describe('narrow screens', () => {
         expect(layout.playVisible).toBe(true);
     });
 });
+
+test('a movie shows more from its category, and opening from Home returns to Home', async ({ page }) => {
+    await showMovies(page);
+    await page.evaluate(() => {
+        harness.navigations = [];
+        window.app.currentPage = 'movies';
+        window.app.navigateTo = pageName => { harness.navigations.push(pageName); window.app.currentPage = pageName; };
+    });
+    await page.locator('.movie-card', { hasText: 'The Chronicles of Riddick' }).click();
+    const rail = page.locator('#movie-details-more-section');
+    await expect(rail.locator('h4')).toHaveText('More from Movies');
+    await expect(rail.locator('.media-card')).toHaveCount(1);
+    await expect(rail.locator('.media-card')).toHaveAttribute('aria-label', /^Second Movie/);
+    await rail.locator('.media-card').click();
+    await expect(page.locator('#movie-details-title')).toHaveText('Second Movie');
+    await expect(page.locator('#movie-details-more-section .media-card')).toHaveAttribute('aria-label', /^The Chronicles of Riddick/);
+
+    // Opened from another page, Back returns there.
+    await page.evaluate(() => {
+        window.app.currentPage = 'home';
+        window.moviesPage.openDetails({ stream_id: 500, sourceId: 1, name: 'Second Movie', category_id: '1' }, { returnPage: 'home' });
+    });
+    await expect(page.locator('#movie-details .movie-back-btn')).toHaveText('Back to Home');
+    await page.locator('#movie-details .movie-back-btn').click();
+    await expect(page.locator('#movie-details')).toBeHidden();
+    expect(await page.evaluate(() => harness.navigations)).toEqual(['movies', 'home']);
+});
+
+test('the plot is clamped with a More toggle', async ({ page }) => {
+    await page.evaluate(() => {
+        const original = API.proxy.xtream.vodInfo;
+        API.proxy.xtream.vodInfo = async (...args) => {
+            const result = await original(...args);
+            return { ...result, info: { ...result.info, plot: 'A long plot sentence. '.repeat(60) } };
+        };
+    });
+    await showMovies(page);
+    await page.locator('.movie-card', { hasText: 'Second Movie' }).click();
+    const more = page.locator('#movie-details .vod-plot-more');
+    await expect(more).toBeVisible();
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    const clamped = await page.locator('#movie-details-plot').evaluate(el => el.clientHeight);
+    await more.click();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    await expect(more).toHaveText('Less');
+    expect(await page.locator('#movie-details-plot').evaluate(el => el.clientHeight)).toBeGreaterThan(clamped);
+});
+
+for (const width of [320, 768, 1280, 1920, 2560]) {
+    test(`details hero scales without horizontal overflow at ${width}px`, async ({ page }) => {
+        const height = width <= 400 ? 740 : (width >= 1920 ? 1080 : 900);
+        await page.setViewportSize({ width, height });
+        await showMovies(page);
+        await page.locator('.movie-card', { hasText: 'The Chronicles of Riddick' }).click();
+        await expect(page.locator('#movie-details .vod-fact-runtime')).toHaveText('2h 14m');
+        const layout = await page.evaluate(() => {
+            const panel = document.getElementById('movie-details');
+            const hero = panel.querySelector('.vod-hero').getBoundingClientRect();
+            const title = panel.querySelector('.vod-details-title').getBoundingClientRect();
+            const play = panel.querySelector('.vod-play-btn').getBoundingClientRect();
+            return {
+                pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+                panelOverflow: panel.scrollWidth - panel.clientWidth,
+                heroHeight: hero.height,
+                heroWidth: hero.width,
+                panelWidth: panel.clientWidth,
+                titleRight: title.right,
+                playRight: play.right,
+                titleSize: parseFloat(getComputedStyle(panel.querySelector('.vod-details-title')).fontSize),
+                viewportHeight: window.innerHeight,
+                viewportWidth: window.innerWidth
+            };
+        });
+        expect(layout.pageOverflow).toBeLessThanOrEqual(0);
+        expect(layout.panelOverflow).toBeLessThanOrEqual(0);
+        expect(layout.heroWidth).toBeGreaterThanOrEqual(layout.panelWidth - 1);
+        expect(layout.titleRight).toBeLessThanOrEqual(layout.viewportWidth);
+        expect(layout.playRight).toBeLessThanOrEqual(layout.viewportWidth);
+        if (width > 700) {
+            // A cinematic hero: most of the viewport, never more than all of it.
+            expect(layout.heroHeight).toBeGreaterThanOrEqual(layout.viewportHeight * 0.6);
+            expect(layout.heroHeight).toBeLessThanOrEqual(layout.viewportHeight);
+        }
+        if (width >= 1920) expect(layout.titleSize).toBeGreaterThanOrEqual(48);
+    });
+}

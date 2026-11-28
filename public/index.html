@@ -12,7 +12,7 @@
   <meta name="description" content="Stream live TV, movies, and series with EPG support">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <script src="js/theme.js?v=1"></script>
-  <link rel="stylesheet" href="css/main.css?v=35">
+  <link rel="stylesheet" href="css/main.css?v=36">
   <link rel="stylesheet" href="css/startup.css?v=1">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -377,6 +377,7 @@
         <div id="movie-details" class="vod-details movie-details hidden" aria-hidden="true">
           <button type="button" class="vod-back-btn movie-back-btn">&larr; Back to Movies</button>
           <div id="movie-details-summary" class="vod-details-container"></div>
+          <div id="movie-details-more" class="vod-details-below"></div>
         </div>
       </div>
 
@@ -414,7 +415,7 @@
           <div id="series-details" class="vod-details series-details hidden" aria-hidden="true">
             <button type="button" class="series-back-btn vod-back-btn">&larr; Back to Series</button>
             <div id="series-details-summary" class="vod-details-container"></div>
-            <div id="series-seasons" class="series-seasons"></div>
+            <div id="series-seasons" class="series-seasons vod-details-below"></div>
           </div>
         </div>
       </div>
@@ -1707,7 +1708,8 @@
   <script src="js/api.js?v=10"></script>
   <script src="js/components/SubtitlePreferences.js?v=3"></script>
   <script src="js/components/VodDuration.js?v=1"></script>
-  <script src="js/components/VodDetails.js?v=1"></script>
+  <script src="js/components/VodDetails.js?v=2"></script>
+  <script src="js/components/MediaRail.js?v=1"></script>
   <script src="js/components/PlaybackQuality.js?v=1"></script>
   <script src="js/components/CaptionTracks.js?v=1"></script>
   <script src="js/components/HlsAudioRecovery.js?v=1"></script>
@@ -1719,14 +1721,14 @@
   <script src="js/pages/HomePage.js?v=3"></script>
   <script src="js/pages/LivePage.js?v=3"></script>
   <script src="js/pages/Guide.js?v=2"></script>
-  <script src="js/pages/MoviesPage.js?v=7"></script>
-  <script src="js/pages/SeriesPage.js?v=4"></script>
+  <script src="js/pages/MoviesPage.js?v=8"></script>
+  <script src="js/pages/SeriesPage.js?v=5"></script>
   <script src="js/components/DiagnosticsPanel.js?v=4"></script>
   <script src="js/components/AuthLogPanel.js?v=4"></script>
   <script src="js/pages/Settings.js?v=13"></script>
   <script src="js/pages/Account.js?v=4"></script>
   <script src="js/pages/MfaOnboarding.js?v=1"></script>
-  <script src="js/pages/WatchPage.js?v=16"></script>
+  <script src="js/pages/WatchPage.js?v=17"></script>
   <script src="js/app.js?v=14"></script>
 </body>
 
