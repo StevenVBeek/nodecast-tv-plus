@@ -10,6 +10,8 @@ class MoviesPage {
         this.sourceSelect = document.getElementById('movies-source-select');
         this.categorySelect = document.getElementById('movies-category-select');
         this.searchInput = document.getElementById('movies-search');
+        this.detailsPanel = document.getElementById('movie-details');
+        this.detailsSummary = document.getElementById('movie-details-summary');
 
         this.movies = [];
         this.categories = [];
@@ -24,6 +26,8 @@ class MoviesPage {
         this.observer = null;
         this.favoriteIds = new Set(); // Track favorite movie IDs
         this.showFavoritesOnly = false;
+        this.currentDetails = null; // { movie, info, meta } for the open details view
+        this.detailsLoadId = 0;
 
         this.init();
     }
@@ -31,18 +35,21 @@ class MoviesPage {
     init() {
         // Source change handler
         this.sourceSelect?.addEventListener('change', async () => {
+            this.hideDetails();
             await this.loadCategories();
             await this.loadMovies();
         });
 
         // Category change handler
         this.categorySelect?.addEventListener('change', () => {
+            this.hideDetails();
             this.loadMovies();
         });
 
         // Search with debounce
         let searchTimeout;
         this.searchInput?.addEventListener('input', () => {
+            this.hideDetails();
             clearTimeout(searchTimeout);
             searchTimeout = setTimeout(() => this.filterAndRender(), 300);
         });
@@ -59,11 +66,36 @@ class MoviesPage {
         favBtn?.addEventListener('click', () => {
             this.showFavoritesOnly = !this.showFavoritesOnly;
             favBtn.classList.toggle('active', this.showFavoritesOnly);
+            this.hideDetails();
             this.filterAndRender();
+        });
+
+        // Details view: back button, Escape, and keeping activation keys
+        // away from the global player shortcuts.
+        this.detailsPanel?.querySelector('.movie-back-btn')?.addEventListener('click', () => {
+            this.hideDetails({ restoreFocus: true });
+        });
+        this.detailsPanel?.addEventListener('keydown', (e) => {
+            if ((e.key === ' ' || e.key === 'Enter') && e.target.closest?.('button, a')) {
+                e.stopPropagation();
+            }
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape' || e.defaultPrevented || !this.isDetailsOpen()) return;
+            if (!document.getElementById('page-movies')?.classList.contains('active')) return;
+            if (e.target?.closest?.('input, textarea, select')) return;
+            e.preventDefault();
+            this.hideDetails({ restoreFocus: true });
         });
     }
 
     async show() {
+        // Returning from playback of the movie shown in the details view keeps
+        // that view open; any other arrival starts at the grid.
+        if (this.isDetailsOpen() && !this.isReturningToDetails()) {
+            this.hideDetails();
+        }
+
         // Load sources if not loaded
         if (this.sources.length === 0) {
             await this.loadSources();
@@ -301,6 +333,7 @@ class MoviesPage {
             card.className = 'movie-card';
             card.dataset.movieId = movie.stream_id;
             card.dataset.sourceId = movie.sourceId;
+            card.tabIndex = 0;
 
             const poster = movie.stream_icon || movie.cover || 'img/placeholder.png';
             const year = movie.year || movie.releaseDate?.substring(0, 4) || '';
@@ -328,15 +361,21 @@ class MoviesPage {
                 </div>
             `;
 
-            // Card click plays movie, but not if clicking favorite button
+            // Card click opens the details view, but not if clicking favorite button
             card.addEventListener('click', (e) => {
                 if (e.target.closest('.favorite-btn')) {
                     const btn = e.target.closest('.favorite-btn');
                     this.toggleFavorite(movie, btn);
                     e.stopPropagation();
                 } else {
-                    this.playMovie(movie);
+                    this.showMovieDetails(movie);
                 }
+            });
+            card.addEventListener('keydown', (e) => {
+                if (e.target !== card || (e.key !== 'Enter' && e.key !== ' ')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                this.showMovieDetails(movie);
             });
             fragment.appendChild(card);
         });
@@ -357,7 +396,95 @@ class MoviesPage {
         }
     }
 
-    async playMovie(movie) {
+    isDetailsOpen() {
+        return Boolean(this.currentDetails && this.detailsPanel && !this.detailsPanel.classList.contains('hidden'));
+    }
+
+    isReturningToDetails() {
+        const content = this.app?.pages?.watch?.content;
+        const movie = this.currentDetails?.movie;
+        return Boolean(content && movie && content.type === 'movie' &&
+            String(content.id) === String(movie.stream_id) &&
+            String(content.sourceId) === String(movie.sourceId));
+    }
+
+    isCurrentDetails(movie) {
+        const current = this.currentDetails?.movie;
+        return Boolean(current && movie &&
+            String(current.stream_id) === String(movie.stream_id) &&
+            String(current.sourceId) === String(movie.sourceId));
+    }
+
+    async showMovieDetails(movie) {
+        if (!this.detailsPanel || !this.detailsSummary || typeof VodDetails === 'undefined') {
+            // Without the details view, keep the previous behaviour.
+            return this.playMovie(movie);
+        }
+
+        const loadId = ++this.detailsLoadId;
+        this.currentDetails = { movie, info: null, meta: null };
+
+        this.container.classList.add('hidden');
+        this.detailsPanel.classList.remove('hidden');
+        this.detailsPanel.setAttribute('aria-hidden', 'false');
+        this.detailsPanel.scrollTop = 0;
+
+        this.renderDetails('Loading details\u2026');
+        this.detailsSummary.querySelector('.vod-play-btn')?.focus({ preventScroll: true });
+
+        try {
+            const info = await API.proxy.xtream.vodInfo(movie.sourceId, movie.stream_id);
+            if (loadId !== this.detailsLoadId || !this.isCurrentDetails(movie)) return;
+            this.currentDetails.info = info || {};
+            this.renderDetails('');
+        } catch (err) {
+            if (loadId !== this.detailsLoadId || !this.isCurrentDetails(movie)) return;
+            console.warn('[Movies] Movie details unavailable:', err.message);
+            this.renderDetails('More details are not available from the provider right now.');
+        }
+    }
+
+    renderDetails(status = '') {
+        if (!this.currentDetails || !this.detailsSummary) return;
+        const { movie, info } = this.currentDetails;
+        const meta = VodDetails.normalize('movie', movie, info || {});
+        this.currentDetails.meta = meta;
+
+        const summary = VodDetails.render(meta, {
+            idPrefix: 'movie-details',
+            playLabel: 'Play',
+            onPlay: () => this.playMovie(movie, meta),
+            favorite: {
+                active: this.favoriteIds.has(`${movie.sourceId}:${movie.stream_id}`),
+                onToggle: (btn) => this.toggleFavorite(movie, btn)
+            },
+            status
+        });
+        VodDetails.replace(this.detailsSummary, summary);
+    }
+
+    hideDetails({ restoreFocus = false } = {}) {
+        const movie = this.currentDetails?.movie;
+        this.detailsLoadId++;
+        this.currentDetails = null;
+        if (!this.detailsPanel) return;
+        const hadFocus = this.detailsPanel.contains(document.activeElement);
+        this.detailsPanel.classList.add('hidden');
+        this.detailsPanel.setAttribute('aria-hidden', 'true');
+        this.detailsSummary?.replaceChildren();
+        this.container?.classList.remove('hidden');
+        if (movie && (restoreFocus || hadFocus)) {
+            this.findCard(movie)?.focus();
+        }
+    }
+
+    findCard(movie) {
+        return Array.from(this.container?.querySelectorAll('.movie-card') || []).find(card =>
+            card.dataset.movieId === String(movie.stream_id) &&
+            card.dataset.sourceId === String(movie.sourceId)) || null;
+    }
+
+    async playMovie(movie, meta = null) {
         try {
             // Get stream URL for movie using the actual container extension from API
             // Xtream API returns container_extension (e.g., 'mp4', 'mkv', 'avi')
@@ -371,14 +498,14 @@ class MoviesPage {
                         type: 'movie',
                         id: movie.stream_id,
                         title: movie.name,
-                        poster: movie.stream_icon || movie.cover,
-                        description: movie.plot || '',
-                        year: movie.year || movie.releaseDate?.substring(0, 4),
+                        poster: meta?.poster || movie.stream_icon || movie.cover,
+                        description: meta?.plot || movie.plot || '',
+                        year: meta?.year || movie.year || movie.releaseDate?.substring(0, 4),
                         rating: movie.rating,
                         sourceId: movie.sourceId,
                         categoryId: movie.category_id,
                         containerExtension: container,
-                        duration: movie.duration_secs ?? movie.duration
+                        duration: movie.duration_secs ?? movie.duration ?? (meta?.runtimeSeconds || undefined)
                     }, result.url);
                 }
             }
@@ -389,35 +516,45 @@ class MoviesPage {
     async toggleFavorite(movie, btn) {
         const favKey = `${movie.sourceId}:${movie.stream_id}`;
         const isFav = this.favoriteIds.has(favKey);
-        const iconSpan = btn.querySelector('.fav-icon');
 
         try {
-            // Optimistic update
+            // Optimistic update of every button for this movie (grid and details)
+            this.setFavoriteState(movie, !isFav, btn);
             if (isFav) {
-                this.favoriteIds.delete(favKey);
-                btn.classList.remove('active');
-                btn.title = 'Add to Favorites';
-                if (iconSpan) iconSpan.innerHTML = Icons.favoriteOutline;
                 await API.favorites.remove(movie.sourceId, movie.stream_id, 'movie');
             } else {
-                this.favoriteIds.add(favKey);
-                btn.classList.add('active');
-                btn.title = 'Remove from Favorites';
-                if (iconSpan) iconSpan.innerHTML = Icons.favorite;
                 await API.favorites.add(movie.sourceId, movie.stream_id, 'movie');
             }
         } catch (err) {
             console.error('Error toggling favorite:', err);
             // Revert on error
-            if (isFav) {
-                this.favoriteIds.add(favKey);
-                btn.classList.add('active');
-                if (iconSpan) iconSpan.innerHTML = Icons.favorite;
-            } else {
-                this.favoriteIds.delete(favKey);
-                btn.classList.remove('active');
-                if (iconSpan) iconSpan.innerHTML = Icons.favoriteOutline;
+            this.setFavoriteState(movie, isFav, btn);
+        }
+    }
+
+    setFavoriteState(movie, active, extraButton = null) {
+        const favKey = `${movie.sourceId}:${movie.stream_id}`;
+        if (active) this.favoriteIds.add(favKey);
+        else this.favoriteIds.delete(favKey);
+
+        const buttons = new Set();
+        const cardButton = this.findCard(movie)?.querySelector('.favorite-btn');
+        if (cardButton) buttons.add(cardButton);
+        if (extraButton) buttons.add(extraButton);
+        if (this.isCurrentDetails(movie)) {
+            const detailsButton = this.detailsSummary?.querySelector('.vod-favorite-btn');
+            if (detailsButton) buttons.add(detailsButton);
+        }
+
+        for (const button of buttons) {
+            if (button.classList.contains('vod-favorite-btn')) {
+                VodDetails.applyFavoriteState(button, active);
+                continue;
             }
+            button.classList.toggle('active', active);
+            button.title = active ? 'Remove from Favorites' : 'Add to Favorites';
+            const iconSpan = button.querySelector('.fav-icon');
+            if (iconSpan) iconSpan.innerHTML = active ? Icons.favorite : Icons.favoriteOutline;
         }
     }
 }

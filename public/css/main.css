@@ -6541,3 +6541,339 @@ body.mfa-onboarding-active .mobile-menu-toggle {
     max-width: 70px;
   }
 }
+
+/* =====================================================
+   Movie and Series details (information before playback)
+   ===================================================== */
+.movie-details {
+  flex: 1;
+  position: relative;
+  width: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  background: var(--color-bg-primary);
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  overflow-y: auto;
+  padding: var(--space-lg);
+  padding-bottom: calc(var(--space-lg) + var(--safe-area-inset-bottom));
+}
+
+.movie-card:focus-visible,
+.series-card:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  transform: translateY(-4px);
+}
+
+.movie-card:focus-visible .movie-play-overlay,
+.series-card:focus-visible .series-play-overlay {
+  opacity: 1;
+}
+
+.vod-back-btn {
+  background: var(--color-bg-tertiary);
+  border: none;
+  color: var(--color-text-primary);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  margin-bottom: var(--space-lg);
+  font: inherit;
+  transition: background var(--transition-fast);
+}
+
+.vod-back-btn:hover {
+  background: var(--color-bg-hover);
+}
+
+.vod-details-container {
+  margin-bottom: var(--space-xl);
+}
+
+.vod-details-summary {
+  position: relative;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.vod-details-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.vod-details-backdrop img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+  opacity: 0.35;
+}
+
+.vod-details-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, var(--color-bg-primary) 0%, rgba(0, 0, 0, 0) 75%),
+    linear-gradient(0deg, var(--color-bg-primary) 0%, rgba(0, 0, 0, 0) 60%);
+}
+
+.vod-details-summary:has(.vod-details-backdrop) .vod-details-body {
+  padding: var(--space-lg);
+}
+
+.vod-details-body {
+  display: flex;
+  gap: var(--space-lg);
+  align-items: flex-start;
+}
+
+.vod-details-poster {
+  flex: 0 0 auto;
+  width: 200px;
+  height: 300px;
+  object-fit: cover;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-tertiary);
+  box-shadow: var(--shadow-md);
+}
+
+.vod-details-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.vod-details-title {
+  font-size: 1.6rem;
+  line-height: 1.25;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.vod-details-title:focus {
+  outline: none;
+}
+
+.vod-details-title:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.vod-details-original {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+
+.vod-details-facts,
+.vod-details-genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-md);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vod-details-facts {
+  color: var(--color-text-secondary);
+  font-size: 0.9rem;
+}
+
+.vod-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vod-fact-icon .icon {
+  width: 1em;
+  height: 1em;
+}
+
+.vod-fact-icon {
+  color: var(--color-warning);
+  display: inline-flex;
+}
+
+.vod-details-genres {
+  gap: var(--space-xs);
+}
+
+.vod-genre {
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-full);
+  background: var(--color-soft-bg);
+  border: 1px solid var(--color-soft-border);
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+}
+
+.vod-details-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin: var(--space-sm) 0;
+}
+
+.vod-details-actions .btn {
+  min-height: 40px;
+  text-decoration: none;
+}
+
+.vod-details-actions .btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.vod-btn-icon {
+  display: inline-flex;
+}
+
+.vod-btn-icon .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.vod-favorite-btn.active .vod-btn-icon {
+  color: var(--color-error);
+}
+
+.vod-details-plot {
+  margin: 0;
+  color: var(--color-text-secondary);
+  line-height: 1.6;
+  max-width: 75ch;
+  white-space: pre-line;
+}
+
+.vod-details-plot:empty {
+  display: none;
+}
+
+.vod-details-credits {
+  display: grid;
+  gap: var(--space-xs);
+  margin: 0;
+  max-width: 75ch;
+  font-size: 0.875rem;
+}
+
+.vod-credit {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr;
+  gap: var(--space-sm);
+}
+
+.vod-credit dt {
+  color: var(--color-text-muted);
+}
+
+.vod-credit dd {
+  margin: 0;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.vod-details-status {
+  margin: 0;
+}
+
+button.season-header {
+  width: 100%;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.episode-item {
+  width: 100%;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--color-border);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.episode-item:last-child {
+  border-bottom: none;
+}
+
+button.episode-item:hover {
+  background: var(--color-bg-hover);
+}
+
+button.season-header:focus-visible,
+button.episode-item:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+@media (max-width: 768px) {
+  .movie-details {
+    padding: var(--space-sm);
+    padding-bottom: calc(var(--space-sm) + var(--safe-area-inset-bottom));
+  }
+
+  .vod-back-btn {
+    padding: var(--space-xs) var(--space-sm);
+    margin-bottom: var(--space-md);
+    font-size: 0.875rem;
+  }
+
+  .vod-details-summary:has(.vod-details-backdrop) .vod-details-body {
+    padding: var(--space-md);
+  }
+
+  .vod-details-poster {
+    width: 120px;
+    height: 180px;
+  }
+
+  .vod-details-title {
+    font-size: 1.25rem;
+  }
+
+  .vod-details-plot,
+  .vod-details-credits {
+    font-size: 0.875rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .vod-details-body {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .vod-details-poster {
+    align-self: center;
+    width: 140px;
+    height: 210px;
+  }
+
+  .vod-details-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .vod-credit {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
+
+@media (hover: none) {
+  .vod-details-main {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}

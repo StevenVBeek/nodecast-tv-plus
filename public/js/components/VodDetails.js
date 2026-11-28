@@ -1,0 +1,500 @@
+/**
+ * VOD details
+ *
+ * Normalizes provider metadata for a movie or series and renders the
+ * information panel shown before playback. Provider values are untrusted:
+ * text is always written with textContent, images are limited to http(s)
+ * URLs, and external links are built from validated identifiers only.
+ *
+ * No third-party request is made by this module. External sites are only
+ * contacted when the viewer follows one of the links.
+ */
+(function (root, factory) {
+    const durationApi = (typeof module === 'object' && module.exports)
+        ? require('./VodDuration')
+        : root?.VodDuration;
+    const api = factory(durationApi);
+    if (typeof module === 'object' && module.exports) module.exports = api;
+    if (root) root.VodDetails = api;
+}(typeof globalThis !== 'undefined' ? globalThis : this, function (VodDuration) {
+    const MAX_PLOT_LENGTH = 4000;
+    const MAX_CREDIT_LENGTH = 600;
+    const MAX_GENRES = 6;
+    const PLACEHOLDER_IMAGE = 'img/placeholder.png';
+
+    function text(value, maxLength = 300) {
+        if (value === null || value === undefined) return '';
+        if (typeof value !== 'string' && typeof value !== 'number') return '';
+        const normalized = String(value)
+            // Control and bidirectional override characters never belong in
+            // display metadata and can disguise the surrounding text.
+            .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F‪-‮⁦-⁩]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (normalized.length <= maxLength) return normalized;
+        return `${normalized.slice(0, maxLength - 1).trimEnd()}…`;
+    }
+
+    function firstText(values, maxLength) {
+        for (const value of values) {
+            const result = text(value, maxLength);
+            if (result) return result;
+        }
+        return '';
+    }
+
+    function safeImageUrl(value) {
+        const candidate = Array.isArray(value) ? value.find(item => typeof item === 'string' && item.trim()) : value;
+        if (typeof candidate !== 'string') return '';
+        const trimmed = candidate.trim();
+        if (!/^https?:\/\/[^\s"'<>\\]+$/i.test(trimmed)) return '';
+        try {
+            const url = new URL(trimmed);
+            if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+            // Some providers return a bare image host/path prefix without a file.
+            if (/\/t\/p\/[^/]+\/?$/.test(url.pathname)) return '';
+            return url.href;
+        } catch {
+            return '';
+        }
+    }
+
+    function parseYear(...values) {
+        for (const value of values) {
+            const match = typeof value === 'number'
+                ? String(value).match(/^(\d{4})$/)
+                : (typeof value === 'string' ? value.trim().match(/^(\d{4})(?:$|[-/.\s])/) : null);
+            if (!match) continue;
+            const year = Number(match[1]);
+            if (year >= 1870 && year <= 2100) return String(year);
+        }
+        return '';
+    }
+
+    function yearFromName(name) {
+        const match = typeof name === 'string' ? name.match(/[([](\d{4})[)\]]\s*$/) : null;
+        return match ? parseYear(match[1]) : '';
+    }
+
+    /**
+     * Remove common provider decorations from a title for searching:
+     * a trailing "(2004)" and a leading language or quality tag such as
+     * "EN - ", "|NL| " or "[4K] ".
+     */
+    function cleanTitle(name) {
+        let result = text(name, 300);
+        result = result.replace(/\s*[([]\d{4}[)\]]\s*$/, '');
+        for (let i = 0; i < 2; i += 1) {
+            result = result
+                .replace(/^\s*[|[(]\s*[A-Za-z0-9+]{2,6}\s*[|\])]\s*[-:|]?\s*/, '')
+                .replace(/^\s*[A-Z]{2,3}(?:-[A-Z]{2})?\s*[-:|]\s+/, '');
+        }
+        return result.trim();
+    }
+
+    function parseRating(value, max) {
+        if (value === null || value === undefined || value === '') return null;
+        const number = typeof value === 'number' ? value : Number(String(value).replace(',', '.'));
+        if (!Number.isFinite(number) || number <= 0 || number > max) return null;
+        return Math.round(number * 10) / 10;
+    }
+
+    function parseDurationSeconds(value) {
+        if (VodDuration?.parse) return VodDuration.parse(value);
+        const number = Number(value);
+        return Number.isFinite(number) && number > 0 ? number : 0;
+    }
+
+    function parseMinutes(value) {
+        const number = typeof value === 'number' ? value : Number(String(value ?? '').trim());
+        return Number.isFinite(number) && number > 0 && number < 1440 ? Math.round(number) : 0;
+    }
+
+    function formatRuntime(seconds) {
+        const total = Math.round(Number(seconds) / 60);
+        if (!Number.isFinite(total) || total <= 0) return '';
+        const hours = Math.floor(total / 60);
+        const minutes = total % 60;
+        if (!hours) return `${minutes} min`;
+        return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
+    }
+
+    function splitList(value, maxItems) {
+        const source = Array.isArray(value) ? value.join(',') : text(value, 600);
+        const seen = new Set();
+        const items = [];
+        for (const part of source.split(/\s*[,/|]\s*/)) {
+            const item = text(part, 60);
+            const key = item.toLowerCase();
+            if (!item || seen.has(key)) continue;
+            seen.add(key);
+            items.push(item);
+            if (items.length >= maxItems) break;
+        }
+        return items;
+    }
+
+    function parseTmdbId(kind, ...values) {
+        for (const value of values) {
+            if (typeof value === 'number' && Number.isInteger(value) && value > 0) return String(value);
+            if (typeof value !== 'string') continue;
+            const trimmed = value.trim();
+            if (/^\d{1,10}$/.test(trimmed) && Number(trimmed) > 0) return trimmed;
+            const path = kind === 'series' ? 'tv' : 'movie';
+            const match = trimmed.match(new RegExp(`^https?://(?:www\\.)?themoviedb\\.org/${path}/(\\d{1,10})(?:[-/?#]|$)`, 'i'));
+            if (match) return match[1];
+        }
+        return '';
+    }
+
+    function parseImdbId(...values) {
+        for (const value of values) {
+            if (typeof value !== 'string') continue;
+            const match = value.trim().match(/^(?:https?:\/\/(?:www\.|m\.)?imdb\.com\/title\/)?(tt\d{6,10})\/?$/i);
+            if (match) return match[1].toLowerCase();
+        }
+        return '';
+    }
+
+    function parseTrailerId(value) {
+        if (typeof value !== 'string') return '';
+        const trimmed = value.trim();
+        if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) return trimmed;
+        const match = trimmed.match(/^https?:\/\/(?:www\.)?(?:youtube\.com\/watch\?v=|youtu\.be\/)([A-Za-z0-9_-]{11})(?:[&?#]|$)/i);
+        return match ? match[1] : '';
+    }
+
+    /**
+     * Build display metadata from a catalogue item and the optional
+     * get_vod_info / get_series_info response for that item.
+     */
+    function normalize(kind, item = {}, details = {}) {
+        const type = kind === 'series' ? 'series' : 'movie';
+        item = item && typeof item === 'object' ? item : {};
+        details = details && typeof details === 'object' ? details : {};
+        const info = details.info && typeof details.info === 'object' && !Array.isArray(details.info)
+            ? details.info
+            : {};
+
+        const listName = text(item.name, 300);
+        const title = firstText([info.name, listName], 300) || (type === 'series' ? 'Untitled series' : 'Untitled movie');
+        const originalTitle = text(info.o_name, 300);
+        const releaseDate = firstText([info.releasedate, info.releaseDate, info.release_date, item.releaseDate, item.releasedate], 40);
+
+        let runtimeSeconds = 0;
+        let episodeRuntimeMinutes = 0;
+        if (type === 'movie') {
+            runtimeSeconds = VodDuration?.fromContent
+                ? VodDuration.fromContent(details)
+                : parseDurationSeconds(info.duration_secs || info.duration);
+            if (!runtimeSeconds) {
+                runtimeSeconds = parseMinutes(info.episode_run_time) * 60
+                    || parseDurationSeconds(item.duration_secs || item.duration);
+            }
+        } else {
+            episodeRuntimeMinutes = parseMinutes(info.episode_run_time) || parseMinutes(item.episode_run_time);
+        }
+
+        const ratingTen = parseRating(info.rating, 10) ?? parseRating(item.rating, 10);
+        const ratingFive = ratingTen === null
+            ? (parseRating(info.rating_5based, 5) ?? parseRating(item.rating_5based, 5))
+            : null;
+
+        return {
+            kind: type,
+            title,
+            originalTitle: originalTitle && originalTitle.toLowerCase() !== title.toLowerCase() ? originalTitle : '',
+            searchTitle: cleanTitle(originalTitle || title) || cleanTitle(listName) || title,
+            year: parseYear(releaseDate, info.year, item.year) || yearFromName(listName),
+            releaseDate,
+            genres: splitList(info.genre || item.genre, MAX_GENRES),
+            runtimeSeconds,
+            episodeRuntimeMinutes,
+            ratingTen,
+            ratingFive,
+            plot: firstText([info.plot, info.description, item.plot, item.description], MAX_PLOT_LENGTH),
+            cast: firstText([info.cast, info.actors, item.cast, item.actors], MAX_CREDIT_LENGTH),
+            director: firstText([info.director, item.director], MAX_CREDIT_LENGTH),
+            country: text(info.country, 120),
+            ageRating: firstText([info.mpaa_rating, info.age], 40),
+            poster: safeImageUrl(info.cover_big) || safeImageUrl(info.movie_image) || safeImageUrl(info.cover)
+                || safeImageUrl(item.cover) || safeImageUrl(item.stream_icon),
+            backdrop: safeImageUrl(info.backdrop_path) || safeImageUrl(item.backdrop_path),
+            tmdbId: parseTmdbId(type, info.tmdb_id, info.tmdb, item.tmdb_id, item.tmdb, info.kinopoisk_url),
+            imdbId: parseImdbId(info.imdb_id, info.imdb, item.imdb_id, item.imdb),
+            trailerId: parseTrailerId(info.youtube_trailer || item.youtube_trailer)
+        };
+    }
+
+    /**
+     * External links. IMDb opens the title page when the provider supplies
+     * an IMDb ID and otherwise searches IMDb for the title and year.
+     */
+    function links(meta) {
+        if (!meta) return [];
+        const result = [];
+        if (meta.imdbId) {
+            result.push({
+                id: 'imdb',
+                label: 'IMDb',
+                description: `Open ${meta.title} on IMDb`,
+                url: `https://www.imdb.com/title/${meta.imdbId}/`
+            });
+        } else if (meta.searchTitle) {
+            const query = meta.year ? `${meta.searchTitle} ${meta.year}` : meta.searchTitle;
+            const titleType = meta.kind === 'series' ? 'tv' : 'ft';
+            result.push({
+                id: 'imdb',
+                label: 'IMDb',
+                description: `Search IMDb for ${meta.title}`,
+                url: `https://www.imdb.com/find/?q=${encodeURIComponent(query)}&s=tt&ttype=${titleType}`
+            });
+        }
+        if (meta.tmdbId) {
+            result.push({
+                id: 'tmdb',
+                label: 'TMDB',
+                description: `Open ${meta.title} on The Movie Database`,
+                url: `https://www.themoviedb.org/${meta.kind === 'series' ? 'tv' : 'movie'}/${meta.tmdbId}`
+            });
+        }
+        if (meta.trailerId) {
+            result.push({
+                id: 'trailer',
+                label: 'Trailer',
+                description: `Watch the ${meta.title} trailer on YouTube`,
+                url: `https://www.youtube.com/watch?v=${meta.trailerId}`
+            });
+        }
+        return result;
+    }
+
+    function facts(meta) {
+        const result = [];
+        if (meta.year) result.push({ id: 'year', text: meta.year });
+        if (meta.kind === 'movie' && meta.runtimeSeconds) {
+            result.push({ id: 'runtime', text: formatRuntime(meta.runtimeSeconds) });
+        }
+        if (meta.kind === 'series' && meta.episodeRuntimeMinutes) {
+            result.push({ id: 'runtime', text: `${meta.episodeRuntimeMinutes} min per episode` });
+        }
+        if (meta.ratingTen !== null && meta.ratingTen !== undefined) {
+            result.push({ id: 'rating', text: `${meta.ratingTen}/10`, label: `Rating ${meta.ratingTen} out of 10` });
+        } else if (meta.ratingFive !== null && meta.ratingFive !== undefined) {
+            result.push({ id: 'rating', text: `${meta.ratingFive}/5`, label: `Rating ${meta.ratingFive} out of 5` });
+        }
+        if (meta.ageRating) result.push({ id: 'age', text: meta.ageRating, label: `Age rating ${meta.ageRating}` });
+        return result;
+    }
+
+    // --- Browser rendering ------------------------------------------------
+
+    function element(tag, className, content) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (content !== undefined && content !== null) node.textContent = content;
+        return node;
+    }
+
+    function setIcon(node, svgMarkup) {
+        // Icons are static application markup, never provider data.
+        if (svgMarkup) node.innerHTML = svgMarkup;
+        return node;
+    }
+
+    /**
+     * Render the information block.
+     * @param {Object} meta normalize() result
+     * @param {Object} options
+     *   idPrefix    unique prefix for element IDs
+     *   ids         optional explicit IDs: { title, plot, poster }
+     *   playLabel   label for the primary action (omit to hide it)
+     *   onPlay      primary action handler
+     *   favorite    { active, onToggle } (omit to hide it)
+     *   status      optional status text (loading/unavailable)
+     */
+    function render(meta, options = {}) {
+        const icons = (typeof Icons !== 'undefined' && Icons) || {};
+        const prefix = options.idPrefix || `vod-details-${meta.kind}`;
+        const ids = {
+            title: options.ids?.title || `${prefix}-title`,
+            plot: options.ids?.plot || `${prefix}-plot`,
+            poster: options.ids?.poster || `${prefix}-poster`
+        };
+
+        const root = element('section', `vod-details-summary vod-details-${meta.kind}`);
+        root.setAttribute('aria-labelledby', ids.title);
+        root.dataset.kind = meta.kind;
+
+        if (meta.backdrop) {
+            const backdrop = element('div', 'vod-details-backdrop');
+            backdrop.setAttribute('aria-hidden', 'true');
+            const image = element('img');
+            image.alt = '';
+            image.decoding = 'async';
+            image.referrerPolicy = 'no-referrer';
+            image.addEventListener('error', () => backdrop.remove(), { once: true });
+            image.src = meta.backdrop;
+            backdrop.appendChild(image);
+            root.appendChild(backdrop);
+        }
+
+        const body = element('div', 'vod-details-body');
+        const poster = element('img', 'vod-details-poster');
+        poster.id = ids.poster;
+        poster.alt = `Poster for ${meta.title}`;
+        poster.decoding = 'async';
+        poster.referrerPolicy = 'no-referrer';
+        poster.addEventListener('error', () => {
+            if (!poster.src.endsWith(PLACEHOLDER_IMAGE)) poster.src = PLACEHOLDER_IMAGE;
+        });
+        poster.src = meta.poster || PLACEHOLDER_IMAGE;
+        body.appendChild(poster);
+
+        const main = element('div', 'vod-details-main');
+        const heading = element('h3', 'vod-details-title', meta.title);
+        heading.id = ids.title;
+        heading.tabIndex = -1;
+        main.appendChild(heading);
+        if (meta.originalTitle) {
+            main.appendChild(element('p', 'vod-details-original', `Original title: ${meta.originalTitle}`));
+        }
+
+        const factItems = facts(meta);
+        if (factItems.length) {
+            const list = element('ul', 'vod-details-facts');
+            list.setAttribute('aria-label', 'Details');
+            for (const fact of factItems) {
+                const item = element('li', `vod-fact vod-fact-${fact.id}`);
+                if (fact.id === 'rating') {
+                    const star = setIcon(element('span', 'vod-fact-icon'), icons.star);
+                    star.setAttribute('aria-hidden', 'true');
+                    item.appendChild(star);
+                }
+                const label = element('span', null, fact.text);
+                if (fact.label) {
+                    label.setAttribute('aria-hidden', 'true');
+                    item.appendChild(element('span', 'sr-only', fact.label));
+                }
+                item.appendChild(label);
+                list.appendChild(item);
+            }
+            main.appendChild(list);
+        }
+
+        if (meta.genres.length) {
+            const genres = element('ul', 'vod-details-genres');
+            genres.setAttribute('aria-label', 'Genres');
+            for (const genre of meta.genres) genres.appendChild(element('li', 'vod-genre', genre));
+            main.appendChild(genres);
+        }
+
+        const actions = element('div', 'vod-details-actions');
+        if (options.playLabel && typeof options.onPlay === 'function') {
+            const play = element('button', 'btn btn-primary vod-play-btn');
+            play.type = 'button';
+            play.dataset.action = 'play';
+            const icon = setIcon(element('span', 'vod-btn-icon'), icons.play);
+            icon.setAttribute('aria-hidden', 'true');
+            play.append(icon, element('span', null, options.playLabel));
+            play.addEventListener('click', event => {
+                event.preventDefault();
+                options.onPlay();
+            });
+            actions.appendChild(play);
+        }
+        if (options.favorite && typeof options.favorite.onToggle === 'function') {
+            const favorite = element('button', 'btn btn-secondary vod-favorite-btn');
+            favorite.type = 'button';
+            favorite.dataset.action = 'favorite';
+            applyFavoriteState(favorite, Boolean(options.favorite.active));
+            favorite.addEventListener('click', event => {
+                event.preventDefault();
+                options.favorite.onToggle(favorite);
+            });
+            actions.appendChild(favorite);
+        }
+        for (const link of links(meta)) {
+            const anchor = element('a', `btn btn-secondary vod-link vod-link-${link.id}`, link.label);
+            anchor.href = link.url;
+            anchor.target = '_blank';
+            anchor.rel = 'noopener noreferrer';
+            anchor.referrerPolicy = 'no-referrer';
+            anchor.dataset.action = link.id;
+            anchor.title = link.description;
+            anchor.setAttribute('aria-label', `${link.description} (opens in a new tab)`);
+            actions.appendChild(anchor);
+        }
+        if (actions.childElementCount) main.appendChild(actions);
+
+        const plot = element('p', 'vod-details-plot', meta.plot || (options.status ? '' : 'No description available.'));
+        plot.id = ids.plot;
+        main.appendChild(plot);
+
+        const credits = [
+            ['Director', meta.director],
+            ['Cast', meta.cast],
+            ['Country', meta.country]
+        ].filter(([, value]) => value);
+        if (credits.length) {
+            const list = element('dl', 'vod-details-credits');
+            for (const [term, value] of credits) {
+                const row = element('div', 'vod-credit');
+                row.append(element('dt', null, term), element('dd', null, value));
+                list.appendChild(row);
+            }
+            main.appendChild(list);
+        }
+
+        const status = element('p', 'vod-details-status hint', options.status || '');
+        status.setAttribute('role', 'status');
+        if (!options.status) status.classList.add('hidden');
+        main.appendChild(status);
+
+        body.appendChild(main);
+        root.appendChild(body);
+        return root;
+    }
+
+    function applyFavoriteState(button, active) {
+        const icons = (typeof Icons !== 'undefined' && Icons) || {};
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', active ? 'true' : 'false');
+        button.textContent = '';
+        const icon = setIcon(element('span', 'vod-btn-icon fav-icon'), active ? icons.favorite : icons.favoriteOutline);
+        icon.setAttribute('aria-hidden', 'true');
+        button.append(icon, element('span', null, active ? 'In Favorites' : 'Add to Favorites'));
+    }
+
+    /**
+     * Replace a rendered block while keeping keyboard focus on the same action.
+     */
+    function replace(container, next) {
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        const focusedAction = active && container.contains(active)
+            ? (active.dataset?.action || (active.classList?.contains('vod-details-title') ? 'title' : ''))
+            : '';
+        container.replaceChildren(next);
+        if (!focusedAction) return;
+        const target = focusedAction === 'title'
+            ? container.querySelector('.vod-details-title')
+            : container.querySelector(`[data-action="${focusedAction}"]`);
+        target?.focus({ preventScroll: true });
+    }
+
+    return {
+        normalize,
+        links,
+        facts,
+        render,
+        replace,
+        applyFavoriteState,
+        cleanTitle,
+        formatRuntime,
+        safeImageUrl,
+        parseTmdbId,
+        parseImdbId,
+        parseTrailerId,
+        text
+    };
+}));
