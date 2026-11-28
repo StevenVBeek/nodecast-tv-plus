@@ -7270,6 +7270,25 @@ button.channel-tile {
   box-shadow: var(--shadow-lg);
 }
 
+.home-hero-loading {
+  min-height: clamp(380px, 62vh, 860px);
+  background: linear-gradient(110deg, var(--color-bg-tertiary) 30%, var(--color-bg-hover) 50%, var(--color-bg-tertiary) 70%);
+  background-size: 200% 100%;
+  animation: home-hero-shimmer 1.6s linear infinite;
+}
+
+@keyframes home-hero-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-hero-loading {
+    animation: none;
+  }
+}
+
 .home-hero-slides {
   display: grid;
 }

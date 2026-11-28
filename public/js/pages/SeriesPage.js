@@ -638,9 +638,7 @@ class SeriesPage {
         const title = VodDetails.text(ep?.title, 300) || `Episode ${episodeNum}`;
         const epInfo = ep?.info && typeof ep.info === 'object' && !Array.isArray(ep.info) ? ep.info : {};
         const plot = VodDetails.text(epInfo.plot || epInfo.description, 400);
-        const durationSeconds = (typeof VodDuration !== 'undefined' && VodDuration.fromContent)
-            ? VodDuration.fromContent({ duration_secs: epInfo.duration_secs, duration: epInfo.duration || ep?.duration })
-            : 0;
+        const durationSeconds = VodDetails.runtimeSeconds({ ...epInfo, duration: epInfo.duration || ep?.duration });
         const duration = durationSeconds ? VodDetails.formatRuntime(durationSeconds) : VodDetails.text(ep?.duration, 20);
 
         const item = document.createElement('button');

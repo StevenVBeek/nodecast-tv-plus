@@ -36,7 +36,11 @@ const fixtures = {
             backdrop_path: ['https://image.example.test/series-backdrop.jpg']
         })
     ],
-    topMovies: [row('movie', 301, 'Top Movie', { rating: 9.1 })],
+    topMovies: [
+        row('movie', 104, 'Perfect Ten', { rating: 10 }),
+        row('movie', 301, 'Top Movie', { rating: 9.1 }),
+        row('movie', 103, 'Short Film', { rating: 8.9 })
+    ],
     topSeries: [
         row('series', 401, 'Top Series', { rating: 8.8 }, { backdrop_path: ['https://image.example.test/top-series.jpg'] })
     ],
@@ -45,7 +49,7 @@ const fixtures = {
 
 async function openHome(page, { reducedMotion = 'no-preference', sources = null } = {}) {
     await page.emulateMedia({ reducedMotion });
-    await page.clock.install();
+    await page.clock.install({ time: new Date('2026-11-28T12:00:00Z') });
     await page.route('**/home-dashboard-harness', route => route.fulfill({
         contentType: 'text/html',
         body: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
@@ -71,7 +75,7 @@ async function openHome(page, { reducedMotion = 'no-preference', sources = null 
                 xtream: {
                     vodInfo: async (sourceId, id) => {
                         harness.vodInfo.push([sourceId, id]);
-                        return { info: { plot: `Plot for ${id}`, genre: 'Action', duration_secs: 5400, backdrop_path: [`https://image.example.test/movie-${id}-backdrop.jpg`] } };
+                        return { info: { plot: `Plot for ${id}`, genre: 'Action', duration_secs: String(id) === '103' ? 1200 : 5400, backdrop_path: [`https://image.example.test/movie-${id}-backdrop.jpg`] } };
                     }
                 }
             },
@@ -117,7 +121,8 @@ test('Home greets the user and shows the rows from local data', async ({ page })
     await expect(page.locator('#continue-watching-list .progress-bar')).toHaveAttribute('style', /width: 10%/);
     await expect(page.locator('#recent-movies-list .dashboard-card')).toHaveCount(2);
     await expect(page.locator('#recent-series-list .dashboard-card')).toHaveCount(1);
-    await expect(page.locator('#top-rated-list .card-title')).toHaveText(['Top Movie', 'Top Series', 'Recent Series'].slice(0, 2));
+    // 10/10 without votes and series without a plot are left out of Top Rated.
+    await expect(page.locator('#top-rated-list .card-title')).toHaveText(['Top Movie', 'Short Film']);
 
     // Provider text stays text, and only validated images are requested.
     await expect(page.locator('#recent-movies-list .card-title').nth(1)).toHaveText(HOSTILE);
@@ -148,13 +153,25 @@ test('the featured carousel is operable and auto-advances only when allowed', as
     const slides = page.locator('.home-hero-slide');
     const count = await slides.count();
     expect(count).toBeGreaterThanOrEqual(3);
+    // Featured titles need a backdrop, a plot, a plausible rating and (movies) 40+ minutes,
+    // with at most two from one category.
+    const titles = await page.locator('.home-hero-slide .home-hero-title').allTextContents();
+    expect(titles).not.toContain('Perfect Ten');
+    expect(titles).not.toContain('Short Film');
+    expect(titles).not.toContain('Top Series');
+    expect(titles).toContain('Recent Series');
+    expect(await page.locator('.home-hero-slide[data-kind="movie"]').count()).toBeLessThanOrEqual(2);
+    expect(await page.locator('.home-hero-art.is-poster-art').count()).toBe(0);
     await expect(page.locator('.home-hero-dot')).toHaveCount(count);
     const active = () => page.locator('.home-hero-slide.is-active .home-hero-title').textContent();
 
     const first = await active();
-    expect(first).toBe('Top Movie');
+    // The order is stable within a day.
+    await page.evaluate(() => window.home.show());
+    await expect(page.locator('.home-hero-slide')).toHaveCount(count);
+    expect(await page.locator('.home-hero-slide .home-hero-title').allTextContents()).toEqual(titles);
     // The movie slide loads its provider details for the backdrop and plot.
-    await expect(page.locator('.home-hero-slide.is-active .home-hero-plot')).toHaveText('Plot for 301');
+    await expect(page.locator('.home-hero-slide.is-active .home-hero-plot')).toHaveText(/^(Plot for \d+|A recent series plot\.)$/);
     await expect(page.locator('.home-hero-slide:not(.is-active)').first()).toHaveAttribute('aria-hidden', 'true');
 
     // Auto-advance after the interval.
@@ -185,11 +202,19 @@ test('the featured carousel is operable and auto-advances only when allowed', as
     expect(await active()).toBe(paused);
 
     // Play and More info.
-    await page.locator('.home-hero-dot').nth(0).click();
+    const movieIndex = await page.locator('.home-hero-slide').evaluateAll(els => els.findIndex(el => el.dataset.kind === 'movie'));
+    await page.locator('.home-hero-dot').nth(movieIndex).click();
+    const movieId = (await page.locator('.home-hero-slide.is-active').getAttribute('data-key')).split(':')[2];
     await page.locator('.home-hero-slide.is-active .home-hero-info').click();
     await page.locator('.home-hero-slide.is-active .home-hero-play').click();
-    expect(await page.evaluate(() => harness.opened.at(-1))).toMatchObject({ kind: 'movie', item: { stream_id: '301' } });
-    expect(await page.evaluate(() => harness.played.at(-1))).toMatchObject({ kind: 'movie', item: { stream_id: '301' }, options: { returnPage: 'home' } });
+    expect(await page.evaluate(() => harness.opened.at(-1))).toMatchObject({ kind: 'movie', item: { stream_id: movieId } });
+    expect(await page.evaluate(() => harness.played.at(-1))).toMatchObject({ kind: 'movie', item: { stream_id: movieId }, options: { returnPage: 'home' } });
+
+    // A series slide opens its details and starts the first episode from there.
+    const seriesIndex = await page.locator('.home-hero-slide').evaluateAll(els => els.findIndex(el => el.dataset.kind === 'series'));
+    await page.locator('.home-hero-dot').nth(seriesIndex).click();
+    await page.locator('.home-hero-slide.is-active .home-hero-play').click();
+    expect(await page.evaluate(() => harness.opened.at(-1))).toMatchObject({ kind: 'series', item: { series_id: '201' }, options: { returnPage: 'home', autoplay: true } });
 });
 
 test('the carousel does not auto-advance with reduced motion', async ({ page }) => {
@@ -232,6 +257,6 @@ test('rows leave out disabled sources and hidden sections', async ({ page }) => 
     await expect(page.locator('#recent-movies-list .dashboard-card')).toHaveCount(2);
     await expect(page.locator('#recent-series-list .dashboard-card')).toHaveCount(0);
     await expect(page.locator('#recent-series-list')).toContainText('No recently added series found');
-    await expect(page.locator('#top-rated-list .card-title')).toHaveText(['Top Movie']);
+    await expect(page.locator('#top-rated-list .card-title')).toHaveText(['Top Movie', 'Short Film']);
     await expect(page.locator('.home-hero-slide[data-kind="series"]')).toHaveCount(0);
 });

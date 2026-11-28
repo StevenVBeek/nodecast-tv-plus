@@ -42,7 +42,8 @@
             name: row.name || data.name || '',
             rating: row.rating ?? data.rating,
             category_id: row.category_id ?? data.category_id,
-            year: row.year || data.year
+            year: row.year || data.year,
+            added: row.added_at ?? data.added ?? data.last_modified
         };
         if (kind === 'movie') {
             return {
@@ -62,6 +63,147 @@
     function itemKey(kind, item) {
         const id = kind === 'series' ? item?.series_id : item?.stream_id;
         return `${kind}:${item?.sourceId}:${id}`;
+    }
+
+    // --- Featured and top rated selection ---------------------------------
+
+    const MIN_FEATURED_MOVIE_SECONDS = 40 * 60;
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    function rating(item) {
+        const value = Number(String(item?.rating ?? '').replace(',', '.'));
+        return Number.isFinite(value) ? value : 0;
+    }
+
+    /**
+     * Ratings at the very top of the scale come from providers without any
+     * votes behind them; treat them, and missing ratings, as implausible.
+     */
+    function plausibleRating(value) {
+        return value > 0 && value < 9.95;
+    }
+
+    /** Catalogue-level check used by Top Rated and featured candidates. */
+    function isPlausibleEntry(entry) {
+        if (!entry?.item) return false;
+        const item = entry.item;
+        if (!plausibleRating(rating(item))) return false;
+        if (!String(item.name || '').trim()) return false;
+        if (!(item.cover || item.stream_icon)) return false;
+        if (entry.kind === 'series' && !String(item.plot || '').trim()) return false;
+        return true;
+    }
+
+    /** Check of fully loaded details before an item may be featured. */
+    function isFeatureable(kind, meta) {
+        if (!meta || !meta.backdrop || !meta.plot) return false;
+        const score = meta.ratingTen ?? (meta.ratingFive !== null && meta.ratingFive !== undefined ? meta.ratingFive * 2 : 0);
+        if (!plausibleRating(score)) return false;
+        if (kind === 'movie' && meta.runtimeSeconds < MIN_FEATURED_MOVIE_SECONDS) return false;
+        return true;
+    }
+
+    function dayKey(now = Date.now()) {
+        const date = new Date(now);
+        return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    }
+
+    /** Stable pseudo-random number in [0, 1) for a string (FNV-1a). */
+    function stableRandom(value) {
+        let hash = 0x811c9dc5;
+        const input = String(value);
+        for (let i = 0; i < input.length; i++) {
+            hash ^= input.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+        }
+        return (hash >>> 0) / 0x100000000;
+    }
+
+    function addedMs(item) {
+        const value = Number(item?.added);
+        if (!Number.isFinite(value) || value <= 0) return 0;
+        return value < 1e12 ? value * 1000 : value;
+    }
+
+    /**
+     * Score for featuring: mostly rating, then how recently it was added,
+     * plus a small per-day variation so the selection changes daily but
+     * stays the same within a day.
+     */
+    function featuredScore(entry, now = Date.now()) {
+        const item = entry.item;
+        const ratingPart = Math.min(rating(item), 10) / 10;
+        const added = addedMs(item);
+        const ageDays = added ? Math.max(0, (now - added) / DAY_MS) : 365;
+        const recencyPart = 1 - Math.min(ageDays, 365) / 365;
+        const jitter = stableRandom(`${dayKey(now)}|${itemKey(entry.kind, item)}`);
+        return ratingPart * 0.55 + recencyPart * 0.35 + jitter * 0.1;
+    }
+
+    function categoryKey(entry) {
+        return `${entry.kind}:${entry.item.sourceId}:${entry.item.category_id ?? ''}`;
+    }
+
+    /** Plausible, de-duplicated candidates ordered by featuredScore. */
+    function rankFeatured(entries, now = Date.now()) {
+        const seen = new Set();
+        const unique = [];
+        for (const entry of entries || []) {
+            if (!isPlausibleEntry(entry)) continue;
+            const key = itemKey(entry.kind, entry.item);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            unique.push({ entry, key, score: featuredScore(entry, now) });
+        }
+        unique.sort((a, b) => b.score - a.score || (a.key < b.key ? -1 : 1));
+        return unique.map(candidate => candidate.entry);
+    }
+
+    /**
+     * Walk ranked candidates and keep those whose details qualify, with at
+     * most perCategory items from one provider category.
+     * load(entry) resolves to the normalized details (or null).
+     */
+    async function selectFeatured(entries, { load, limit = 6, perCategory = 2, maxLoads = 12, now = Date.now() } = {}) {
+        const picked = [];
+        const perCategoryCount = new Map();
+        let loads = 0;
+        for (const entry of rankFeatured(entries, now)) {
+            if (picked.length >= limit) break;
+            const category = categoryKey(entry);
+            if ((perCategoryCount.get(category) || 0) >= perCategory) continue;
+            if (loads >= maxLoads) break;
+            loads++;
+            let meta = null;
+            try {
+                meta = await load(entry);
+            } catch {
+                meta = null;
+            }
+            if (!isFeatureable(entry.kind, meta)) continue;
+            perCategoryCount.set(category, (perCategoryCount.get(category) || 0) + 1);
+            picked.push({ ...entry, meta });
+        }
+        return picked;
+    }
+
+    /** Top Rated: plausible items by rating, at most perCategory per category. */
+    function topRated(entries, { limit = 24, perCategory = 4 } = {}) {
+        const seen = new Set();
+        const counts = new Map();
+        const result = [];
+        const sorted = (entries || []).filter(isPlausibleEntry)
+            .sort((a, b) => rating(b.item) - rating(a.item) || addedMs(b.item) - addedMs(a.item));
+        for (const entry of sorted) {
+            const key = itemKey(entry.kind, entry.item);
+            const category = categoryKey(entry);
+            if (seen.has(key) || (counts.get(category) || 0) >= perCategory) continue;
+            seen.add(key);
+            counts.set(category, (counts.get(category) || 0) + 1);
+            result.push(entry);
+            if (result.length >= limit) break;
+        }
+        return result;
     }
 
     // --- Browser rendering ------------------------------------------------
@@ -208,5 +350,8 @@
         list.closest('.scroll-wrapper')?._updateArrows?.();
     }
 
-    return { fromCatalogueRow, itemKey, posterCard, createRail, attachArrows, fill, parseData };
+    return {
+        fromCatalogueRow, itemKey, posterCard, createRail, attachArrows, fill, parseData,
+        isPlausibleEntry, isFeatureable, featuredScore, rankFeatured, selectFeatured, topRated, dayKey, stableRandom
+    };
 }));

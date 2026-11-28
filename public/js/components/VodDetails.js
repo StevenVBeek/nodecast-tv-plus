@@ -110,6 +110,36 @@
         return Number.isFinite(number) && number > 0 && number < 1440 ? Math.round(number) : 0;
     }
 
+    function roughlyEqual(a, b) {
+        return Math.abs(a - b) <= Math.max(120, 0.1 * Math.max(a, b));
+    }
+
+    /**
+     * Runtime in seconds from one provider object. Providers send
+     * duration_secs (seconds), duration ("HH:MM:SS", or seconds as a number)
+     * and episode_run_time or runtime (minutes). Some send duration_secs in
+     * minutes (for example "120" next to "01:59:00"), so when duration_secs
+     * and the clock value disagree, the one that matches the minutes field
+     * wins, and otherwise the clock value.
+     */
+    function runtimeSeconds(source) {
+        if (!source || typeof source !== 'object') return 0;
+        const seconds = parseDurationSeconds(source.duration_secs ?? source.durationSeconds ?? source.runtime_secs);
+        const duration = source.duration;
+        const clock = typeof duration === 'string' && duration.includes(':') ? parseDurationSeconds(duration) : 0;
+        const plain = clock ? 0 : parseDurationSeconds(duration);
+        const minutes = (parseMinutes(source.episode_run_time) || parseMinutes(source.runtime)) * 60;
+
+        if (seconds && clock && !roughlyEqual(seconds, clock)) {
+            if (minutes && roughlyEqual(minutes, seconds) && !roughlyEqual(minutes, clock)) return seconds;
+            return clock;
+        }
+        if (seconds && !clock && minutes && !roughlyEqual(seconds, minutes) && roughlyEqual(seconds * 60, minutes)) {
+            return minutes;
+        }
+        return seconds || clock || plain || minutes;
+    }
+
     function formatRuntime(seconds) {
         const total = Math.round(Number(seconds) / 60);
         if (!Number.isFinite(total) || total <= 0) return '';
@@ -181,16 +211,10 @@
         const originalTitle = text(info.o_name, 300);
         const releaseDate = firstText([info.releasedate, info.releaseDate, info.release_date, item.releaseDate, item.releasedate], 40);
 
-        let runtimeSeconds = 0;
+        let runtime = 0;
         let episodeRuntimeMinutes = 0;
         if (type === 'movie') {
-            runtimeSeconds = VodDuration?.fromContent
-                ? VodDuration.fromContent(details)
-                : parseDurationSeconds(info.duration_secs || info.duration);
-            if (!runtimeSeconds) {
-                runtimeSeconds = parseMinutes(info.episode_run_time) * 60
-                    || parseDurationSeconds(item.duration_secs || item.duration);
-            }
+            runtime = runtimeSeconds(info) || runtimeSeconds(details.movie_data) || runtimeSeconds(item);
         } else {
             episodeRuntimeMinutes = parseMinutes(info.episode_run_time) || parseMinutes(item.episode_run_time);
         }
@@ -208,7 +232,7 @@
             year: parseYear(releaseDate, info.year, item.year) || yearFromName(listName),
             releaseDate,
             genres: splitList(info.genre || item.genre, MAX_GENRES),
-            runtimeSeconds,
+            runtimeSeconds: runtime,
             episodeRuntimeMinutes,
             ratingTen,
             ratingFive,
@@ -222,7 +246,7 @@
             backdrop: safeImageUrl(info.backdrop_path) || safeImageUrl(item.backdrop_path),
             tmdbId: parseTmdbId(type, info.tmdb_id, info.tmdb, item.tmdb_id, item.tmdb, info.kinopoisk_url),
             imdbId: parseImdbId(info.imdb_id, info.imdb, item.imdb_id, item.imdb),
-            trailerId: parseTrailerId(info.youtube_trailer || item.youtube_trailer)
+            trailerId: parseTrailerId(info.youtube_trailer || item.youtube_trailer || item.trailer)
         };
     }
 
@@ -586,6 +610,7 @@
         loadImage,
         cleanTitle,
         formatRuntime,
+        runtimeSeconds,
         safeImageUrl,
         parseTmdbId,
         parseImdbId,

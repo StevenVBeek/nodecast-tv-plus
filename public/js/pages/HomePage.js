@@ -58,6 +58,9 @@ class HomePage {
 
         this.heroSlot = this.element('div', 'home-hero-slot');
         this.heroSlot.id = 'home-hero-slot';
+        const placeholder = this.element('div', 'home-hero home-hero-loading');
+        placeholder.setAttribute('aria-hidden', 'true');
+        this.heroSlot.appendChild(placeholder);
         content.appendChild(this.heroSlot);
 
         const railSpecs = [
@@ -111,8 +114,8 @@ class HomePage {
                 request('/history?limit=12'),
                 request('/channels/recent?type=movie&limit=20'),
                 request('/channels/recent?type=series&limit=20'),
-                request('/channels/top-rated?type=movie&limit=20'),
-                request('/channels/top-rated?type=series&limit=20'),
+                request('/channels/top-rated?type=movie&limit=60'),
+                request('/channels/top-rated?type=series&limit=60'),
                 loadSources
             ]);
             if (loadId !== this.loadId) return;
@@ -125,12 +128,11 @@ class HomePage {
                 topSeries: this.toItems(topSeries)
             };
 
-            this.renderHero(rows);
             this.renderHistory(Array.isArray(history) ? history : []);
             this.renderItemRow(this.rails.recentMovies, rows.recentMovies, 'No recently added movies found');
             this.renderItemRow(this.rails.recentSeries, rows.recentSeries, 'No recently added series found');
-            this.renderItemRow(this.rails.topRated, this.mergeTopRated(rows.topMovies, rows.topSeries), 'No rated movies or series found');
-            await this.renderFavoriteChannels();
+            this.renderItemRow(this.rails.topRated, MediaRail.topRated([...rows.topMovies, ...rows.topSeries]), 'No rated movies or series found');
+            await Promise.all([this.renderFavoriteChannels(), this.renderHero(rows, loadId)]);
         } catch (err) {
             console.error('[Dashboard] Error loading data:', err);
         } finally {
@@ -158,11 +160,6 @@ class HomePage {
         return rows.map(row => MediaRail.fromCatalogueRow(row))
             .filter(entry => entry && (!this.visibleSources
                 || this.visibleSources[entry.kind].has(String(entry.item.sourceId))));
-    }
-
-    mergeTopRated(movies, series) {
-        const rating = entry => Number(entry.item.rating) || 0;
-        return [...movies, ...series].sort((a, b) => rating(b) - rating(a)).slice(0, 24);
     }
 
     metaFor(entry) {
@@ -194,35 +191,23 @@ class HomePage {
     }
 
     /**
-     * Featured items: recently added and top rated, preferring series that
-     * already carry a backdrop. Movie slides load their provider details
-     * (cached by the server) when shown, to add the backdrop and plot.
+     * Featured items: recently added and top rated titles, ranked by rating
+     * and recency (stable within a day), with at most two per category.
+     * A title is featured only with a real backdrop, a plot, a plausible
+     * rating and, for movies, a feature-length runtime. Movie details come
+     * from the provider details the server already caches.
      */
-    pickFeatured(rows) {
-        const seen = new Set();
-        const withBackdrop = entry => Boolean(VodDetails.safeImageUrl(entry.item.backdrop_path));
-        const pools = [
-            rows.topMovies,
-            [...rows.recentSeries, ...rows.topSeries].filter(withBackdrop),
-            rows.recentMovies,
-            [...rows.topSeries, ...rows.recentSeries].filter(withBackdrop)
-        ];
-        const picked = [];
-        for (let round = 0; round < 3 && picked.length < 6; round++) {
-            for (const pool of pools) {
-                const entry = pool.find(candidate => !seen.has(MediaRail.itemKey(candidate.kind, candidate.item)));
-                if (!entry) continue;
-                seen.add(MediaRail.itemKey(entry.kind, entry.item));
-                picked.push(entry);
-                if (picked.length >= 6) break;
-            }
-        }
-        return picked;
-    }
-
-    renderHero(rows) {
+    async renderHero(rows, loadId) {
         if (!this.heroSlot || typeof FeaturedCarousel === 'undefined') return;
-        const featured = this.pickFeatured(rows);
+        const candidates = [...rows.recentMovies, ...rows.topMovies, ...rows.recentSeries, ...rows.topSeries];
+        const featured = await MediaRail.selectFeatured(candidates, {
+            load: async entry => {
+                if (entry.kind === 'series') return VodDetails.normalize('series', entry.item, {});
+                const info = await API.proxy.xtream.vodInfo(entry.item.sourceId, entry.item.stream_id);
+                return VodDetails.normalize('movie', entry.item, info || {});
+            }
+        });
+        if (loadId !== this.loadId || !this.heroSlot.isConnected) return;
         if (!featured.length) {
             this.heroSlot.replaceChildren();
             return;
@@ -231,17 +216,13 @@ class HomePage {
             key: MediaRail.itemKey(entry.kind, entry.item),
             kind: entry.kind,
             item: entry.item,
-            meta: this.metaFor(entry)
+            meta: entry.meta
         }));
+        this.carousel?.destroy();
         this.carousel = new FeaturedCarousel({
             slides,
             onPlay: slide => this.playFeatured(slide),
-            onInfo: slide => this.openDetails(slide),
-            enrich: async slide => {
-                if (slide.kind !== 'movie') return null;
-                const info = await API.proxy.xtream.vodInfo(slide.item.sourceId, slide.item.stream_id);
-                return VodDetails.normalize('movie', slide.item, info || {});
-            }
+            onInfo: slide => this.openDetails(slide)
         });
         this.heroSlot.replaceChildren(this.carousel.root);
         this.carousel.start();

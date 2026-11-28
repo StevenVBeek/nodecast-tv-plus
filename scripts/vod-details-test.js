@@ -161,3 +161,102 @@ assert.equal(MediaRail.fromCatalogueRow({ type: 'movie', item_id: '1', source_id
 assert.equal(MediaRail.itemKey('series', seriesRow.item), 'series:6:4');
 
 console.log('Media rail tests passed.');
+
+// Runtime formats seen in real get_vod_info responses.
+const runtime = info => VodDetails.formatRuntime(VodDetails.runtimeSeconds(info));
+assert.equal(runtime({ duration_secs: 7160, duration: '01:59:20', episode_run_time: 119 }), '1h 59m', 'seconds that agree with the clock');
+assert.equal(runtime({ duration_secs: '120', duration: '01:59:00', episode_run_time: 119 }), '1h 59m',
+    'duration_secs sent in minutes is overruled by the clock value');
+assert.equal(runtime({ duration_secs: '59', duration: '00:58:11', episode_run_time: 59, runtime: '59' }), '58 min');
+assert.equal(runtime({ duration_secs: 6055, duration: '01:40:55', episode_run_time: '' }), '1h 41m');
+assert.equal(runtime({ duration_secs: 2446, duration: '00:40:46', episode_run_time: 40 }), '41 min');
+assert.equal(runtime({ duration: '00:24:00' }), '24 min', 'clock only (episodes)');
+assert.equal(runtime({ episode_run_time: '96' }), '1h 36m', 'minutes only');
+assert.equal(runtime({ duration_secs: '120', episode_run_time: 120 }), '2h', 'seconds field in minutes without a clock value');
+assert.equal(runtime({ duration: 5400 }), '1h 30m', 'numeric duration in seconds');
+assert.equal(runtime({}), '');
+assert.equal(VodDetails.normalize('movie', { name: 'Street Fighter' },
+    { info: { duration_secs: '120', duration: '01:59:00', episode_run_time: 119 } }).runtimeSeconds, 7140);
+assert.equal(VodDetails.normalize('movie', { name: 'Listed', trailer: '_H5PUPpmFcY', tmdb: '1153576' }).trailerId, '_H5PUPpmFcY',
+    'catalogue rows can carry trailer and tmdb fields');
+
+console.log('Runtime tests passed.');
+
+// Featured and Top Rated selection.
+(async () => {
+    const entry = (kind, id, extra = {}) => ({
+        kind,
+        item: {
+            sourceId: 1,
+            [kind === 'series' ? 'series_id' : 'stream_id']: String(id),
+            name: `Title ${id}`,
+            cover: 'https://image.example.test/p.jpg',
+            plot: kind === 'series' ? 'A plot.' : undefined,
+            rating: 7,
+            category_id: 'c1',
+            added: '1795000000',
+            ...extra
+        }
+    });
+    assert.equal(MediaRail.isPlausibleEntry(entry('movie', 1, { rating: 10 })), false, '10/10 without votes is implausible');
+    assert.equal(MediaRail.isPlausibleEntry(entry('movie', 1, { rating: 0 })), false);
+    assert.equal(MediaRail.isPlausibleEntry(entry('movie', 1, { cover: '' })), false);
+    assert.equal(MediaRail.isPlausibleEntry(entry('series', 1, { plot: '' })), false);
+    assert.equal(MediaRail.isPlausibleEntry(entry('movie', 1, { rating: '8,4' })), true);
+
+    const goodMeta = { backdrop: 'https://image.example.test/b.jpg', plot: 'P', ratingTen: 7, ratingFive: null, runtimeSeconds: 5400 };
+    assert.equal(MediaRail.isFeatureable('movie', goodMeta), true);
+    assert.equal(MediaRail.isFeatureable('movie', { ...goodMeta, backdrop: '' }), false, 'a backdrop is required');
+    assert.equal(MediaRail.isFeatureable('movie', { ...goodMeta, runtimeSeconds: 39 * 60 }), false, 'movies need 40 minutes');
+    assert.equal(MediaRail.isFeatureable('series', { ...goodMeta, runtimeSeconds: 0 }), true);
+    assert.equal(MediaRail.isFeatureable('movie', { ...goodMeta, plot: '' }), false);
+
+    // Deterministic within a day, may differ between days, and duplicates are removed.
+    const now = Date.UTC(2026, 10, 28, 12);
+    const pool = Array.from({ length: 30 }, (_, i) => entry(i % 2 ? 'series' : 'movie', i, {
+        rating: 6 + (i % 4) * 0.5, category_id: `c${i % 5}`, added: String(1795000000 - i * 86400)
+    }));
+    const keys = list => list.map(e => MediaRail.itemKey(e.kind, e.item));
+    const first = keys(MediaRail.rankFeatured([...pool, ...pool], now));
+    assert.equal(new Set(first).size, first.length, 'no duplicates');
+    assert.equal(first.length, 30);
+    assert.deepEqual(keys(MediaRail.rankFeatured([...pool].reverse(), now + 60 * 60 * 1000)), first, 'same order later that day');
+    assert.notDeepEqual(keys(MediaRail.rankFeatured(pool, now + 3 * 24 * 60 * 60 * 1000)), first, 'varies between days');
+
+    // Higher rated and more recent titles score higher.
+    assert.ok(MediaRail.featuredScore(entry('movie', 'a', { rating: 8.5, added: String(now / 1000 - 86400) }), now)
+        > MediaRail.featuredScore(entry('movie', 'b', { rating: 5.5, added: '1500000000' }), now));
+
+    // selectFeatured: category cap, detail checks and a bounded number of loads.
+    const loads = [];
+    const sameCategory = Array.from({ length: 5 }, (_, i) => entry('movie', `m${i}`, { category_id: 'same' }));
+    const picked = await MediaRail.selectFeatured([...sameCategory, entry('series', 's1'), entry('movie', 'short')], {
+        now,
+        load: async e => {
+            loads.push(e.item.stream_id || e.item.series_id);
+            return { ...goodMeta, runtimeSeconds: e.item.stream_id === 'short' ? 600 : 5400 };
+        }
+    });
+    assert.equal(picked.filter(e => e.item.category_id === 'same').length, 2, 'at most two per category');
+    assert.ok(picked.some(e => e.item.series_id === 's1'));
+    assert.ok(!picked.some(e => e.item.stream_id === 'short'), 'too short for a featured movie');
+    assert.ok(picked.every(e => e.meta && e.meta.backdrop));
+    const limited = await MediaRail.selectFeatured(pool, { now, maxLoads: 3, load: async () => null });
+    assert.equal(limited.length, 0);
+
+    // Top Rated: plausible only, by rating, capped per category.
+    const top = MediaRail.topRated([
+        entry('movie', 'ten', { rating: 10 }),
+        entry('movie', 'a', { rating: 9.2, category_id: 'x' }),
+        entry('movie', 'b', { rating: 9.1, category_id: 'x' }),
+        entry('movie', 'c', { rating: 9.0, category_id: 'x' }),
+        entry('series', 'noplot', { rating: 9.5, plot: '' }),
+        entry('series', 's', { rating: 8 })
+    ], { perCategory: 2 });
+    assert.deepEqual(top.map(e => e.item.stream_id || e.item.series_id), ['a', 'b', 's']);
+
+    console.log('Featured selection tests passed.');
+})().catch(error => {
+    console.error(error);
+    process.exit(1);
+});
