@@ -162,9 +162,9 @@ class FeaturedCarousel {
             const img = this.element('img', meta.backdrop ? 'home-hero-art' : 'home-hero-art is-poster-art');
             img.alt = '';
             img.decoding = 'async';
-            img.addEventListener('error', () => img.remove(), { once: true });
             // Only the visible and next slides load their artwork.
-            img.dataset.src = VodDetails.imageSrc(art);
+            img.dataset.lazyArt = 'pending';
+            img._art = art;
             media.appendChild(img);
         }
         media.appendChild(this.element('div', 'home-hero-scrim'));
@@ -221,8 +221,10 @@ class FeaturedCarousel {
 
     loadArt(index) {
         const el = this.slideEls[index];
-        const img = el?.querySelector('img[data-src]');
-        if (img && !img.getAttribute('src') && img.dataset.src) img.src = img.dataset.src;
+        const img = el?.querySelector('img[data-lazy-art="pending"]');
+        if (!img) return;
+        img.dataset.lazyArt = 'loaded';
+        VodDetails.loadImage(img, img._art, { onFail: () => img.remove() });
     }
 
     async enrichSlide(index) {

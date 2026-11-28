@@ -124,7 +124,9 @@ test('Home greets the user and shows the rows from local data', async ({ page })
     expect(await page.evaluate(() => window.__injected)).toBeUndefined();
     const sources = await page.locator('#page-home img').evaluateAll(images => images.map(image => image.getAttribute('src') || ''));
     expect(sources.some(src => src.includes('javascript'))).toBe(false);
-    expect(sources.filter(src => src.includes('example.test')).every(src => src.includes('/api/proxy/image?url='))).toBe(true);
+    // HTTPS artwork loads directly; nothing else from the provider is used as a URL.
+    expect(sources.filter(src => src.includes('example.test')).every(src =>
+        src.startsWith('https://image.example.test/') || src.includes('/api/proxy/image?url='))).toBe(true);
 });
 
 test('row items open the details view and keep their identity', async ({ page }) => {

@@ -3,7 +3,7 @@
  *
  * Horizontal rows of poster cards used on Home and below the details view.
  * Provider values are written with textContent and attributes only, and
- * images go through VodDetails.imageSrc (validated http(s), proxied).
+ * images go through VodDetails.loadImage (validated http(s) URLs only).
  */
 (function (root, factory) {
     const api = factory();
@@ -73,9 +73,12 @@
         return node;
     }
 
-    function imageSrc(value) {
-        if (typeof VodDetails !== 'undefined' && VodDetails?.imageSrc) return VodDetails.imageSrc(value);
-        return '';
+    function loadImage(img, value, fallback) {
+        if (typeof VodDetails !== 'undefined' && VodDetails?.loadImage) {
+            VodDetails.loadImage(img, value, { fallback });
+        } else {
+            img.src = fallback;
+        }
     }
 
     /**
@@ -98,11 +101,7 @@
         img.alt = '';
         img.loading = 'lazy';
         img.decoding = 'async';
-        const fallback = options.fallbackImage || POSTER_PLACEHOLDER;
-        img.addEventListener('error', () => {
-            if (!img.src.endsWith(fallback)) img.src = fallback;
-        });
-        img.src = imageSrc(options.image) || fallback;
+        loadImage(img, options.image, options.fallbackImage || POSTER_PLACEHOLDER);
         art.appendChild(img);
         if (typeof options.progress === 'number' && Number.isFinite(options.progress)) {
             const track = element('span', 'progress-bar-container');

@@ -299,10 +299,7 @@ class HomePage {
         img.alt = '';
         img.loading = 'lazy';
         img.decoding = 'async';
-        img.addEventListener('error', () => {
-            if (!img.src.endsWith('img/placeholder.png')) img.src = 'img/placeholder.png';
-        });
-        img.src = VodDetails.imageSrc(channel.tvgLogo) || 'img/placeholder.png';
+        VodDetails.loadImage(img, channel.tvgLogo, { fallback: 'img/placeholder.png' });
         logo.appendChild(img);
         const label = this.element('span', 'tile-name', name);
         label.title = name;

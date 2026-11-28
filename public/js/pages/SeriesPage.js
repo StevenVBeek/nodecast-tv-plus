@@ -660,12 +660,8 @@ class SeriesPage {
         img.alt = '';
         img.loading = 'lazy';
         img.decoding = 'async';
-        const src = VodDetails.imageSrc(epInfo.movie_image) || VodDetails.imageSrc(fallbackImage);
-        if (src) {
-            img.addEventListener('error', () => img.remove(), { once: true });
-            img.src = src;
-            thumb.appendChild(img);
-        }
+        const artwork = VodDetails.safeImageUrl(epInfo.movie_image) || fallbackImage;
+        if (VodDetails.loadImage(img, artwork, { onFail: () => img.remove() })) thumb.appendChild(img);
         const play = document.createElement('span');
         play.className = 'episode-thumb-play';
         play.innerHTML = Icons.play; // static application icon

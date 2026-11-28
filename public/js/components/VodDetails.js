@@ -310,29 +310,44 @@
     }
 
     /**
-     * Image URL for display. Validated http(s) provider images are loaded
-     * through the application's image proxy (as the Home rows already do),
-     * so the browser only talks to NodeCast and mixed content is avoided.
+     * Ways to load a validated http(s) provider image, in order. HTTPS
+     * images load directly, like the Movies and Series grids. HTTP images
+     * go through the application's image proxy first, which serves
+     * catalogue artwork without mixed-content problems; the other way is
+     * the fallback.
      */
-    function imageSrc(value) {
+    function imageCandidates(value) {
         const url = safeImageUrl(value);
-        if (!url) return '';
-        if (typeof NodeCastUrl !== 'undefined' && NodeCastUrl?.resolve) {
-            return NodeCastUrl.resolve(`/api/proxy/image?url=${encodeURIComponent(url)}`);
-        }
-        return url;
+        if (!url) return [];
+        if (typeof NodeCastUrl === 'undefined' || !NodeCastUrl?.resolve) return [url];
+        const proxied = NodeCastUrl.resolve(`/api/proxy/image?url=${encodeURIComponent(url)}`);
+        return url.startsWith('https:') ? [url, proxied] : [proxied, url];
     }
 
-    function setImage(img, value, fallback) {
-        const src = imageSrc(value);
+    function imageSrc(value) {
+        return imageCandidates(value)[0] || '';
+    }
+
+    /**
+     * Load a provider image into an <img>, trying each candidate in turn.
+     * When all fail, show the fallback image or call onFail.
+     */
+    function loadImage(img, value, { fallback = '', onFail = null } = {}) {
+        const candidates = imageCandidates(value);
+        let index = 0;
         img.decoding = 'async';
-        if (fallback) {
-            img.addEventListener('error', () => {
-                if (!img.src.endsWith(fallback)) img.src = fallback;
-            });
-        }
-        img.src = src || fallback || '';
-        return Boolean(src);
+        const next = () => {
+            if (index < candidates.length) {
+                img.src = candidates[index++];
+                return;
+            }
+            img.removeEventListener('error', next);
+            if (fallback && !img.src.endsWith(fallback)) img.src = fallback;
+            else if (typeof onFail === 'function') onFail();
+        };
+        img.addEventListener('error', next);
+        next();
+        return candidates.length > 0;
     }
 
     const plotObservers = new Set();
@@ -417,8 +432,7 @@
         if (art) {
             const image = element('img', meta.backdrop ? 'vod-hero-backdrop' : 'vod-hero-backdrop is-poster-art');
             image.alt = '';
-            image.addEventListener('error', () => image.remove(), { once: true });
-            setImage(image, art);
+            loadImage(image, art, { onFail: () => image.remove() });
             media.appendChild(image);
         }
         media.appendChild(element('div', 'vod-hero-scrim'));
@@ -428,7 +442,7 @@
         const poster = element('img', 'vod-details-poster');
         poster.id = ids.poster;
         poster.alt = `Poster for ${meta.title}`;
-        setImage(poster, meta.poster, PLACEHOLDER_IMAGE);
+        loadImage(poster, meta.poster, { fallback: PLACEHOLDER_IMAGE });
         inner.appendChild(poster);
 
         const main = element('div', 'vod-details-main vod-hero-info');
@@ -568,7 +582,8 @@
         replace,
         applyFavoriteState,
         imageSrc,
-        setImage,
+        imageCandidates,
+        loadImage,
         cleanTitle,
         formatRuntime,
         safeImageUrl,
