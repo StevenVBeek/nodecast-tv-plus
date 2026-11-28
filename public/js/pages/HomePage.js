@@ -1,13 +1,18 @@
 /**
  * Home Dashboard Page
- * Features "Continue Watching" and "Recently Added" content
+ * A featured carousel followed by rows: Continue Watching, recently added
+ * movies and series, top rated, and favorite channels. Built from the
+ * local catalogue and watch history only.
  */
 class HomePage {
     constructor(app) {
         this.app = app;
         this.container = null; // Will be set in renderLayout
         this.isLoading = false;
+        this.loadId = 0;
         this.favoriteChannelsByKey = new Map();
+        this.carousel = null;
+        this.rails = {};
     }
 
     async init() {
@@ -20,174 +25,241 @@ class HomePage {
     }
 
     hide() {
-        // Cleanup if needed
+        this.loadId++;
+        this.carousel?.destroy();
+        this.carousel = null;
         if (this.container) {
-            this.container.innerHTML = '';
+            this.container.replaceChildren();
         }
+    }
+
+    element(tag, className, content) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (content !== undefined && content !== null) node.textContent = content;
+        return node;
     }
 
     renderLayout() {
         const pageHome = document.getElementById('page-home');
         if (!pageHome) return;
+        this.carousel?.destroy();
+        this.carousel = null;
 
-        pageHome.innerHTML = `
-            <div class="dashboard-content" id="home-content">
-                <section class="dashboard-section" id="favorite-channels-section">
-                    <div class="section-header">
-                        <h2>Favorite Channels</h2>
-                    </div>
-                    <div class="scroll-wrapper">
-                        <button class="scroll-arrow scroll-left" aria-label="Scroll left">
-                            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
-                        </button>
-                        <div class="horizontal-scroll channel-tiles" id="favorite-channels-list">
-                            <div class="loading-state">
-                                <div class="loading"></div>
-                                <span>Loading favorites...</span>
-                            </div>
-                        </div>
-                        <button class="scroll-arrow scroll-right" aria-label="Scroll right">
-                            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
-                        </button>
-                    </div>
-                </section>
+        const content = this.element('div', 'dashboard-content home-dashboard');
+        content.id = 'home-content';
 
-                <section class="dashboard-section" id="continue-watching-section">
-                    <div class="section-header">
-                        <h2>Continue Watching</h2>
-                    </div>
-                    <div class="scroll-wrapper">
-                        <button class="scroll-arrow scroll-left" aria-label="Scroll left">
-                            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
-                        </button>
-                        <div class="horizontal-scroll" id="continue-watching-list">
-                            <div class="loading-state">
-                                <div class="loading"></div>
-                                <span>Loading history...</span>
-                            </div>
-                        </div>
-                        <button class="scroll-arrow scroll-right" aria-label="Scroll right">
-                            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
-                        </button>
-                    </div>
-                </section>
+        const greeting = this.element('header', 'home-greeting');
+        const username = String(this.app?.currentUser?.username || '').trim();
+        const heading = this.element('h1', 'home-greeting-title', username ? `Hello, ${username}` : 'Hello');
+        heading.id = 'home-greeting-title';
+        greeting.append(heading, this.element('p', 'home-greeting-subtitle', 'What would you like to watch?'));
+        content.appendChild(greeting);
 
-                <section class="dashboard-section">
-                    <div class="section-header">
-                        <h2>Recently Added Movies</h2>
-                    </div>
-                    <div class="scroll-wrapper">
-                        <button class="scroll-arrow scroll-left" aria-label="Scroll left">
-                            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
-                        </button>
-                        <div class="horizontal-scroll" id="recent-movies-list">
-                            <div class="loading-state">
-                                <div class="loading"></div>
-                                <span>Loading recently added...</span>
-                            </div>
-                        </div>
-                        <button class="scroll-arrow scroll-right" aria-label="Scroll right">
-                            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
-                        </button>
-                    </div>
-                </section>
+        this.heroSlot = this.element('div', 'home-hero-slot');
+        this.heroSlot.id = 'home-hero-slot';
+        content.appendChild(this.heroSlot);
 
-                <section class="dashboard-section">
-                    <div class="section-header">
-                        <h2>Recently Added Series</h2>
-                    </div>
-                    <div class="scroll-wrapper">
-                        <button class="scroll-arrow scroll-left" aria-label="Scroll left">
-                            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
-                        </button>
-                        <div class="horizontal-scroll" id="recent-series-list">
-                            <div class="loading-state">
-                                <div class="loading"></div>
-                                <span>Loading recently added...</span>
-                            </div>
-                        </div>
-                        <button class="scroll-arrow scroll-right" aria-label="Scroll right">
-                            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
-                        </button>
-                    </div>
-                </section>
-            </div>
-        `;
-        this.container = document.getElementById('home-content');
-
-        // Attach scroll arrow handlers
-        this.initScrollArrows();
-    }
-
-    initScrollArrows() {
-        this.container.querySelectorAll('.scroll-wrapper').forEach(wrapper => {
-            const scrollContainer = wrapper.querySelector('.horizontal-scroll');
-            const leftBtn = wrapper.querySelector('.scroll-left');
-            const rightBtn = wrapper.querySelector('.scroll-right');
-
-            if (!scrollContainer || !leftBtn || !rightBtn) return;
-
-            const scrollAmount = 300; // pixels to scroll per click
-
-            leftBtn.addEventListener('click', () => {
-                scrollContainer.scrollBy({ left: -scrollAmount, behavior: 'smooth' });
+        const railSpecs = [
+            ['continue', 'continue-watching-section', 'continue-watching-list', 'Continue Watching', 'Loading history...'],
+            ['recentMovies', 'recent-movies-section', 'recent-movies-list', 'Recently Added Movies', 'Loading recently added...'],
+            ['recentSeries', 'recent-series-section', 'recent-series-list', 'Recently Added Series', 'Loading recently added...'],
+            ['topRated', 'top-rated-section', 'top-rated-list', 'Top Rated', 'Loading top rated...'],
+            ['channels', 'favorite-channels-section', 'favorite-channels-list', 'Favorite Channels', 'Loading favorites...']
+        ];
+        this.rails = {};
+        for (const [key, id, listId, title, loadingText] of railSpecs) {
+            const rail = MediaRail.createRail({
+                id,
+                listId,
+                title,
+                className: 'dashboard-section',
+                listClassName: key === 'channels' ? 'channel-tiles' : 'poster-row'
             });
+            const loading = this.element('div', 'loading-state');
+            loading.append(this.element('div', 'loading'), this.element('span', null, loadingText));
+            rail.list.appendChild(loading);
+            this.rails[key] = rail;
+            content.appendChild(rail.section);
+        }
 
-            rightBtn.addEventListener('click', () => {
-                scrollContainer.scrollBy({ left: scrollAmount, behavior: 'smooth' });
-            });
-
-            // Update arrow visibility based on scroll position
-            const updateArrows = () => {
-                const { scrollLeft, scrollWidth, clientWidth } = scrollContainer;
-                leftBtn.classList.toggle('hidden', scrollLeft <= 0);
-                rightBtn.classList.toggle('hidden', scrollLeft + clientWidth >= scrollWidth - 5);
-            };
-
-            // Store reference for later updates
-            wrapper._updateArrows = updateArrows;
-
-            scrollContainer.addEventListener('scroll', updateArrows);
-            // Initial check after content loads
-            setTimeout(updateArrows, 100);
-        });
+        pageHome.replaceChildren(content);
+        this.container = content;
     }
 
     /**
      * Re-check scroll arrow visibility for all sections
-     * Call this after dynamically loading content
      */
     updateScrollArrows() {
-        this.container?.querySelectorAll('.scroll-wrapper').forEach(wrapper => {
-            if (wrapper._updateArrows) {
-                wrapper._updateArrows();
-            }
-        });
+        Object.values(this.rails).forEach(rail => rail.update());
     }
-
 
     async loadDashboardData() {
         if (this.isLoading) return;
         this.isLoading = true;
+        const loadId = ++this.loadId;
 
         try {
-            // 0. Load Favorite Channels (first section)
+            const request = (url) => window.API.request('GET', url).catch(err => {
+                console.warn(`[Dashboard] ${url} failed:`, err.message);
+                return null;
+            });
+            const loadSources = typeof window.API.sources?.getAll === 'function'
+                ? window.API.sources.getAll().catch(() => null)
+                : Promise.resolve(null);
+            const [history, recentMovies, recentSeries, topMovies, topSeries, sources] = await Promise.all([
+                request('/history?limit=12'),
+                request('/channels/recent?type=movie&limit=20'),
+                request('/channels/recent?type=series&limit=20'),
+                request('/channels/top-rated?type=movie&limit=20'),
+                request('/channels/top-rated?type=series&limit=20'),
+                loadSources
+            ]);
+            if (loadId !== this.loadId) return;
+
+            this.visibleSources = this.visibleSourceIds(sources);
+            const rows = {
+                recentMovies: this.toItems(recentMovies),
+                recentSeries: this.toItems(recentSeries),
+                topMovies: this.toItems(topMovies),
+                topSeries: this.toItems(topSeries)
+            };
+
+            this.renderHero(rows);
+            this.renderHistory(Array.isArray(history) ? history : []);
+            this.renderItemRow(this.rails.recentMovies, rows.recentMovies, 'No recently added movies found');
+            this.renderItemRow(this.rails.recentSeries, rows.recentSeries, 'No recently added series found');
+            this.renderItemRow(this.rails.topRated, this.mergeTopRated(rows.topMovies, rows.topSeries), 'No rated movies or series found');
             await this.renderFavoriteChannels();
-
-            // 1. Load Watch History
-            const history = await window.API.request('GET', '/history?limit=12');
-            if (history && Array.isArray(history)) {
-                this.renderHistory(history);
-            }
-
-            // 2. Load Recent Items
-            this.renderRecentMovies();
-            this.renderRecentSeries();
-
         } catch (err) {
             console.error('[Dashboard] Error loading data:', err);
         } finally {
             this.isLoading = false;
+        }
+    }
+
+    /**
+     * Movies and series only from enabled sources that show that section,
+     * matching what the Movies and Series pages list.
+     */
+    visibleSourceIds(sources) {
+        if (!Array.isArray(sources)) return null;
+        const visible = { movie: new Set(), series: new Set() };
+        for (const source of sources) {
+            if (!source?.enabled) continue;
+            if (window.API.sources.isVisibleIn?.(source, 'movies') !== false) visible.movie.add(String(source.id));
+            if (window.API.sources.isVisibleIn?.(source, 'series') !== false) visible.series.add(String(source.id));
+        }
+        return visible;
+    }
+
+    toItems(rows) {
+        if (!Array.isArray(rows)) return [];
+        return rows.map(row => MediaRail.fromCatalogueRow(row))
+            .filter(entry => entry && (!this.visibleSources
+                || this.visibleSources[entry.kind].has(String(entry.item.sourceId))));
+    }
+
+    mergeTopRated(movies, series) {
+        const rating = entry => Number(entry.item.rating) || 0;
+        return [...movies, ...series].sort((a, b) => rating(b) - rating(a)).slice(0, 24);
+    }
+
+    metaFor(entry) {
+        return VodDetails.normalize(entry.kind, entry.item, {});
+    }
+
+    subtitleFor(entry, meta) {
+        const parts = [entry.kind === 'series' ? 'Series' : 'Movie'];
+        if (meta.year) parts.push(meta.year);
+        if (meta.ratingTen !== null) parts.push(`${meta.ratingTen}/10`);
+        return parts.join(' \u00B7 ');
+    }
+
+    renderItemRow(rail, entries, emptyText) {
+        if (!rail) return;
+        const cards = entries.map(entry => {
+            const meta = this.metaFor(entry);
+            return MediaRail.posterCard({
+                title: meta.title,
+                subtitle: this.subtitleFor(entry, meta),
+                image: entry.item.cover || entry.item.stream_icon,
+                className: 'dashboard-card',
+                dataset: { type: entry.kind, id: entry.kind === 'series' ? entry.item.series_id : entry.item.stream_id, sourceId: entry.item.sourceId },
+                ariaLabel: `${meta.title}, ${this.subtitleFor(entry, meta)}. Show details`,
+                onSelect: () => this.openDetails(entry)
+            });
+        });
+        MediaRail.fill(rail.list, cards, emptyText);
+    }
+
+    /**
+     * Featured items: recently added and top rated, preferring series that
+     * already carry a backdrop. Movie slides load their provider details
+     * (cached by the server) when shown, to add the backdrop and plot.
+     */
+    pickFeatured(rows) {
+        const seen = new Set();
+        const withBackdrop = entry => Boolean(VodDetails.safeImageUrl(entry.item.backdrop_path));
+        const pools = [
+            rows.topMovies,
+            [...rows.recentSeries, ...rows.topSeries].filter(withBackdrop),
+            rows.recentMovies,
+            [...rows.topSeries, ...rows.recentSeries].filter(withBackdrop)
+        ];
+        const picked = [];
+        for (let round = 0; round < 3 && picked.length < 6; round++) {
+            for (const pool of pools) {
+                const entry = pool.find(candidate => !seen.has(MediaRail.itemKey(candidate.kind, candidate.item)));
+                if (!entry) continue;
+                seen.add(MediaRail.itemKey(entry.kind, entry.item));
+                picked.push(entry);
+                if (picked.length >= 6) break;
+            }
+        }
+        return picked;
+    }
+
+    renderHero(rows) {
+        if (!this.heroSlot || typeof FeaturedCarousel === 'undefined') return;
+        const featured = this.pickFeatured(rows);
+        if (!featured.length) {
+            this.heroSlot.replaceChildren();
+            return;
+        }
+        const slides = featured.map(entry => ({
+            key: MediaRail.itemKey(entry.kind, entry.item),
+            kind: entry.kind,
+            item: entry.item,
+            meta: this.metaFor(entry)
+        }));
+        this.carousel = new FeaturedCarousel({
+            slides,
+            onPlay: slide => this.playFeatured(slide),
+            onInfo: slide => this.openDetails(slide),
+            enrich: async slide => {
+                if (slide.kind !== 'movie') return null;
+                const info = await API.proxy.xtream.vodInfo(slide.item.sourceId, slide.item.stream_id);
+                return VodDetails.normalize('movie', slide.item, info || {});
+            }
+        });
+        this.heroSlot.replaceChildren(this.carousel.root);
+        this.carousel.start();
+    }
+
+    openDetails(entry) {
+        if (entry.kind === 'series') {
+            this.app.pages.series?.openDetails(entry.item, { returnPage: 'home' });
+        } else {
+            this.app.pages.movies?.openDetails(entry.item, { returnPage: 'home' });
+        }
+    }
+
+    playFeatured(slide) {
+        if (slide.kind === 'series') {
+            this.app.pages.series?.openDetails(slide.item, { returnPage: 'home', autoplay: true });
+        } else {
+            this.app.pages.movies?.playMovie(slide.item, slide.meta, { returnPage: 'home' });
         }
     }
 
@@ -201,51 +273,45 @@ class HomePage {
             const channels = await window.API.favorites.getChannels();
 
             if (!channels || channels.length === 0) {
-                list.innerHTML = '<div class="empty-state hint">Add channels to favorites from Live TV</div>';
+                MediaRail.fill(list, [], 'Add channels to favorites from Live TV');
                 return;
             }
 
             this.favoriteChannelsByKey = new Map(
                 channels.map(channel => [this.favoriteChannelKey(channel.id, channel.sourceId), channel])
             );
-
-            // Render channel tiles
-            list.innerHTML = channels.map(ch => this.createChannelTile(ch)).join('');
-
-            // Attach click handlers
-            list.querySelectorAll('.channel-tile').forEach(tile => {
-                tile.addEventListener('click', () => {
-                    const channelId = tile.dataset.channelId;
-                    const sourceId = tile.dataset.sourceId;
-                    const channel = this.favoriteChannelsByKey.get(
-                        this.favoriteChannelKey(channelId, sourceId)
-                    );
-                    if (channel) this.playChannel(channel);
-                });
-            });
-
-            // Update scroll arrows after content renders
-            this.updateScrollArrows();
-
+            MediaRail.fill(list, channels.map(channel => this.createChannelTile(channel)));
         } catch (err) {
             console.error('[Dashboard] Error loading favorite channels:', err);
-            list.innerHTML = '<div class="empty-state hint">Error loading favorites</div>';
+            MediaRail.fill(list, [], 'Error loading favorites');
         }
     }
 
     createChannelTile(channel) {
-        const logo = channel.tvgLogo || 'img/placeholder.png';
-        const logoUrl = logo.startsWith('http') ? NodeCastUrl.resolve(`/api/proxy/image?url=${encodeURIComponent(logo)}`) : logo;
         const name = channel.name || 'Unknown';
-
-        return `
-            <div class="channel-tile" data-channel-id="${channel.id}" data-source-id="${channel.sourceId}">
-                <div class="tile-logo">
-                    <img src="${logoUrl}" alt="${name}" loading="lazy" onerror="this.onerror=null;this.src='img/placeholder.png'">
-                </div>
-                <div class="tile-name" title="${name}">${name}</div>
-            </div>
-        `;
+        const tile = this.element('button', 'channel-tile');
+        tile.type = 'button';
+        tile.dataset.channelId = String(channel.id);
+        tile.dataset.sourceId = String(channel.sourceId);
+        tile.setAttribute('aria-label', `Watch ${name}`);
+        const logo = this.element('span', 'tile-logo');
+        const img = this.element('img');
+        img.alt = '';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.addEventListener('error', () => {
+            if (!img.src.endsWith('img/placeholder.png')) img.src = 'img/placeholder.png';
+        });
+        img.src = VodDetails.imageSrc(channel.tvgLogo) || 'img/placeholder.png';
+        logo.appendChild(img);
+        const label = this.element('span', 'tile-name', name);
+        label.title = name;
+        tile.append(logo, label);
+        tile.addEventListener('click', () => {
+            const record = this.favoriteChannelsByKey.get(this.favoriteChannelKey(tile.dataset.channelId, tile.dataset.sourceId));
+            if (record) this.playChannel(record);
+        });
+        return tile;
     }
 
     favoriteChannelKey(channelId, sourceId) {
@@ -266,7 +332,6 @@ class HomePage {
     renderHistory(items) {
         const list = document.getElementById('continue-watching-list');
         const section = document.getElementById('continue-watching-section');
-
         if (!list || !section) return;
 
         if (items.length === 0) {
@@ -275,158 +340,30 @@ class HomePage {
         }
 
         section.classList.remove('hidden');
-        list.innerHTML = items.map((item, index) => this.createCard(item, index)).join('');
-
-        // Attach click listeners
-        list.querySelectorAll('.dashboard-card').forEach(card => {
-            card.addEventListener('click', () => {
-                // A movie and an episode, or items from different sources, can
-                // share a provider ID, so resume the exact history record.
-                const item = items[Number(card.dataset.historyIndex)];
-                if (item) {
-                    const type = item.item_type || item.type;
-
-                    // IF it's a series, checking details is better than blind resume
-                    // BUT for "Continue Watching", we ideally want to resume
-
-                    // Prioritize playing directly for resume tiles
-                    this.playItem(item, true); // true for resume
-                }
-            });
-        });
-
-        // Update scroll arrows after content renders
-        this.updateScrollArrows();
-    }
-
-    navigateToSeries(item) {
-        if (!this.app.pages.series) return;
-
-        // Prepare the series object as expected by SeriesPage.showSeriesDetails
-        const series = {
-            series_id: item.item_id,
-            sourceId: item.source_id,
-            name: item.name || (item.data ? item.data.title : 'Series'),
-            cover: item.stream_icon || (item.data ? item.data.poster : null),
-            plot: item.data ? item.data.description : '',
-            year: item.data ? item.data.year : ''
-        };
-
-        // Switch page
-        this.app.navigateTo('series');
-
-        // Show details (delay slightly to ensure page is visible)
-        setTimeout(() => {
-            this.app.pages.series.showSeriesDetails(series);
-        }, 100);
-    }
-
-    async renderRecentMovies() {
-        const list = document.getElementById('recent-movies-list');
-        if (!list) return;
-
-        try {
-            const movies = await window.API.request('GET', '/channels/recent?type=movie&limit=12');
-            if (!movies || movies.length === 0) {
-                list.innerHTML = '<div class="empty-state hint">No recently added movies found</div>';
-                return;
-            }
-
-            list.innerHTML = movies.map(item => this.createRecentCard(item)).join('');
-
-            // Attach listeners
-            list.querySelectorAll('.dashboard-card').forEach(card => {
-                card.addEventListener('click', () => {
-                    const id = card.dataset.id;
-                    const item = movies.find(m => m.item_id === id);
-                    if (item) this.playItem(item);
-                });
-            });
-
-            // Update scroll arrows after content renders
-            this.updateScrollArrows();
-        } catch (err) {
-            console.error('[Dashboard] Error loading recent movies:', err);
-        }
-    }
-
-    async renderRecentSeries() {
-        const list = document.getElementById('recent-series-list');
-        if (!list) return;
-
-        try {
-            const series = await window.API.request('GET', '/channels/recent?type=series&limit=12');
-            if (!series || series.length === 0) {
-                list.innerHTML = '<div class="empty-state hint">No recently added series found</div>';
-                return;
-            }
-
-            list.innerHTML = series.map(item => this.createRecentCard(item)).join('');
-
-            // Attach listeners
-            list.querySelectorAll('.dashboard-card').forEach(card => {
-                card.addEventListener('click', () => {
-                    const id = card.dataset.id;
-                    const item = series.find(s => s.item_id === id);
-                    if (item) this.navigateToSeries(item);
-                });
-            });
-
-            // Update scroll arrows after content renders
-            this.updateScrollArrows();
-        } catch (err) {
-            console.error('[Dashboard] Error loading recent series:', err);
-        }
+        // A movie and an episode, or items from different sources, can share
+        // a provider ID, so each card resumes its exact history record.
+        MediaRail.fill(list, items.map((item, index) => this.createCard(item, index)));
     }
 
     createCard(item, index) {
-        const { data, progress, duration, item_id } = item;
+        const data = item.data || {};
         const type = item.item_type || item.type;
-        const percent = Math.min(100, Math.round((progress / duration) * 100));
+        const progress = Number(item.progress) || 0;
+        const duration = Number(item.duration) || 0;
+        const percent = duration > 0 ? Math.min(100, (progress / duration) * 100) : 0;
+        const title = item.name || data.title || 'Unknown Title';
+        const subtitle = data.subtitle || (type === 'movie' ? 'Movie' : 'Series');
 
-        // Proxy the poster if it's an external URL
-        const poster = data.poster || 'img/poster-placeholder.jpg';
-        const posterUrl = poster.startsWith('http') ? NodeCastUrl.resolve(`/api/proxy/image?url=${encodeURIComponent(poster)}`) : poster;
-
-        return `
-            <div class="dashboard-card" data-id="${item_id}" data-type="${type}" data-history-index="${index}">
-                <div class="card-image">
-                    <img src="${posterUrl}" alt="${data.title || item.name}" loading="lazy" onerror="this.onerror=null;this.src='img/poster-placeholder.jpg'">
-                    <div class="progress-bar-container">
-                        <div class="progress-bar" style="width: ${percent}%"></div>
-                    </div>
-                    <div class="play-icon-overlay">
-                        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                    </div>
-                </div>
-                <div class="card-info">
-                    <div class="card-title" title="${item.name || data.title}">${item.name || data.title || 'Unknown Title'}</div>
-                    <div class="card-subtitle">${data.subtitle || (type === 'movie' ? 'Movie' : 'Series')}</div>
-                </div>
-            </div>
-        `;
-    }
-
-    createRecentCard(item) {
-        const { data, item_id } = item;
-        const type = item.type || item.item_type;
-        const poster = item.stream_icon || data.poster || 'img/poster-placeholder.jpg';
-        const posterUrl = poster.startsWith('http') ? NodeCastUrl.resolve(`/api/proxy/image?url=${encodeURIComponent(poster)}`) : poster;
-
-        return `
-            <div class="dashboard-card" data-id="${item_id}" data-type="${type}">
-                <div class="card-image">
-                    <img src="${posterUrl}" alt="${item.name}" loading="lazy" onerror="this.onerror=null;this.src='img/poster-placeholder.jpg'">
-                    <div class="play-icon-overlay">
-                        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                    </div>
-                </div>
-                <div class="card-info">
-                    <div class="card-title" title="${item.name || (data && data.title)}">${item.name || (data && data.title) || 'Unknown Title'}</div>
-                    <div class="card-subtitle">${(data && data.subtitle) || (type === 'movie' ? 'Movie' : 'Series')}</div>
-                </div>
-            </div>
-        `;
+        return MediaRail.posterCard({
+            title,
+            subtitle,
+            image: data.poster || item.stream_icon,
+            progress: percent,
+            className: 'dashboard-card',
+            dataset: { id: item.item_id, type, historyIndex: index },
+            ariaLabel: `Resume ${title}, ${subtitle}`,
+            onSelect: () => this.playItem(item, true)
+        });
     }
 
     async playItem(item, isResume = false) {

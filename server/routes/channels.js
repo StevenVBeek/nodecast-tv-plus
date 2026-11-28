@@ -589,5 +589,50 @@ router.get('/recent', limitRecentContent, async (req, res) => {
     }
 });
 
+// Get the highest rated movies or series, by the provider's 0-10 rating
+router.get('/top-rated', limitRecentContent, async (req, res) => {
+    try {
+        const { type, limit = 12 } = req.query;
+        if (!type || (type !== 'movie' && type !== 'series')) {
+            return res.status(400).json({ error: 'Valid type (movie or series) is required' });
+        }
+
+        const boundedLimit = parseBoundedInteger(limit, {
+            name: 'limit',
+            defaultValue: 12,
+            min: 1,
+            max: 100
+        });
+        const db = getDb();
+        const items = db.prepare(`
+            SELECT * FROM playlist_items p
+            WHERE p.type = ?
+              AND p.is_hidden = 0
+              AND CAST(p.rating AS REAL) > 0
+              AND CAST(p.rating AS REAL) <= 10
+              AND NOT EXISTS (
+                  SELECT 1 FROM categories c
+                  WHERE c.source_id = p.source_id
+                    AND c.category_id = p.category_id
+                    AND c.type = p.type
+                    AND c.is_hidden = 1
+              )
+            ORDER BY CAST(p.rating AS REAL) DESC, p.added_at DESC
+            LIMIT ?
+        `).all(type, boundedLimit);
+
+        res.json(items.map(item => ({
+            ...item,
+            data: JSON.parse(item.data || '{}')
+        })));
+    } catch (err) {
+        if (err.statusCode === 400) {
+            return res.status(400).json({ error: err.message });
+        }
+        console.error('Error getting top rated items:', err);
+        res.status(500).json({ error: 'Failed to get top rated items' });
+    }
+});
+
 module.exports = router;
 
