@@ -1,7 +1,14 @@
 const { getDb } = require('../db/sqlite');
 
-const GUIDE_WINDOW_MS = 24 * 60 * 60 * 1000;
-const MAX_PROGRAMME_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
+const { MAX_HISTORY_DAYS } = require('./epgHistory');
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const GUIDE_WINDOW_MS = DAY_MS;
+const MAX_PROGRAMME_SPAN_MS = 7 * DAY_MS;
+// Requests for another part of the guide: at most two days at once, and not
+// beyond the history kept for catch-up or more than a week ahead.
+const RANGE_MAX_MS = 2 * DAY_MS;
+const RANGE_MAX_LOOKAHEAD_MS = 8 * DAY_MS;
 
 const NOW_PLAYING_SQL = `
     SELECT channel_id AS channelId, start_time, end_time, title
@@ -79,11 +86,45 @@ function getNowPlaying(sourceIdValue, now = Date.now()) {
     };
 }
 
-function getFullGuide(sourceIdValue, now = Date.now()) {
+/**
+ * Guide window: by default the last and the next 24 hours. With `from` (and
+ * optionally `to`), an earlier or later range for stepping through the
+ * guide, at most RANGE_MAX_MS long and within the kept history.
+ */
+function resolveGuideWindow(range = {}, now = Date.now()) {
+    const hasFrom = range.from !== undefined && range.from !== null && range.from !== '';
+    const hasTo = range.to !== undefined && range.to !== null && range.to !== '';
+    if (!hasFrom && !hasTo) {
+        return { windowStart: now - GUIDE_WINDOW_MS, windowEnd: now + GUIDE_WINDOW_MS };
+    }
+    const parse = (value, name) => {
+        const time = typeof value === 'string' && value.length <= 64
+            ? (/^\d+$/.test(value) ? Number(value) : Date.parse(value))
+            : Number(value);
+        if (!Number.isFinite(time)) {
+            const error = new Error(`Valid ${name} time required`);
+            error.statusCode = 400;
+            throw error;
+        }
+        return time;
+    };
+    const earliest = now - (MAX_HISTORY_DAYS + 1) * DAY_MS;
+    const latest = now + RANGE_MAX_LOOKAHEAD_MS;
+    const windowStart = Math.min(Math.max(hasFrom ? parse(range.from, 'from') : now - GUIDE_WINDOW_MS, earliest), latest);
+    const requestedEnd = hasTo ? parse(range.to, 'to') : windowStart + RANGE_MAX_MS;
+    const windowEnd = Math.min(requestedEnd, windowStart + RANGE_MAX_MS, latest);
+    if (windowEnd <= windowStart) {
+        const error = new Error('The end of the guide range must be after its start');
+        error.statusCode = 400;
+        throw error;
+    }
+    return { windowStart, windowEnd };
+}
+
+function getFullGuide(sourceIdValue, now = Date.now(), range = {}) {
     const sourceId = normalizeSourceId(sourceIdValue);
     const db = getDb();
-    const windowStart = now - GUIDE_WINDOW_MS;
-    const windowEnd = now + GUIDE_WINDOW_MS;
+    const { windowStart, windowEnd } = resolveGuideWindow(range, now);
     const rows = db.prepare(FULL_GUIDE_SQL).all(
         sourceId,
         windowStart - MAX_PROGRAMME_SPAN_MS,
@@ -115,7 +156,9 @@ module.exports = {
     GUIDE_WINDOW_MS,
     MAX_PROGRAMME_SPAN_MS,
     NOW_PLAYING_SQL,
+    RANGE_MAX_MS,
     getFullGuide,
     getNowPlaying,
-    normalizeSourceId
+    normalizeSourceId,
+    resolveGuideWindow
 };

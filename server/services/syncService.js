@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const xtreamApi = require('./xtreamApi');
 const m3uParser = require('./m3uParser');
 const epgParser = require('./epgParser');
+const epgHistory = require('./epgHistory');
 const { redactText, redactUrl, validateHttpUrl } = require('./urlSecurity');
 const diagnosticEvents = require('./diagnosticEvents');
 const { catalogueId } = require('./catalogueIdentity');
@@ -555,6 +556,8 @@ class SyncService {
             );
             CREATE INDEX IF NOT EXISTS temp.idx_epg_programs_staging_run
                 ON epg_programs_staging(run_id, source_id);
+            CREATE INDEX IF NOT EXISTS temp.idx_epg_programs_staging_channel
+                ON epg_programs_staging(run_id, source_id, channel_id, start_time);
 
             CREATE TEMP TABLE IF NOT EXISTS epg_channels_staging (
                 run_id TEXT NOT NULL,
@@ -631,7 +634,11 @@ class SyncService {
         });
 
         const activateStagedGuide = db.transaction(() => {
-            db.prepare('DELETE FROM epg_programs WHERE source_id = ?').run(sourceId);
+            // Past programmes of catch-up channels stay in the guide for
+            // their archive window; everything else is replaced.
+            epgHistory.prepareKeepList(db);
+            db.prepare(epgHistory.REMOVE_REPLACED_PROGRAMMES_SQL)
+                .run({ sourceId, runId, now: Date.now() });
             db.prepare(`
                 INSERT INTO epg_programs (
                     channel_id, source_id, start_time, end_time, title, description, data
@@ -706,7 +713,8 @@ class SyncService {
             logMemory();
 
             // One short transaction makes programmes and channel mapping
-            // visible together. A valid empty feed intentionally clears both.
+            // visible together. A valid empty feed intentionally clears both,
+            // apart from the past programmes kept for catch-up channels.
             activateStagedGuide();
             console.log(`[Sync] Activated ${totalChannels} EPG channels and ${totalProgrammes} programmes`);
         } catch (error) {

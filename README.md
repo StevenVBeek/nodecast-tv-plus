@@ -345,6 +345,7 @@ Xtream providers, and M3U playlists with catch-up attributes, can keep recent pr
 - Start times are sent in the provider's time zone, as reported by the provider. Without one, UTC is used.
 - For Xtream sources, the provider's own programme list is checked before playback starts, to see whether it kept the programme, so a refusal is shown in the programme details. This uses the provider API, not a stream connection, so it also works with accounts limited to one stream.
 - Catch-up programmes are not added to the watch history.
+- The guide keeps past programmes of catch-up channels for as many days as their archive (at most 7), even when the guide feed no longer lists them. Use the guide's back button to reach earlier days. Other channels keep only what the feed contains.
 
 **M3U playlists** describe catch-up with attributes on `#EXTINF`, or on the `#EXTM3U` line as the default for every entry:
 

@@ -103,6 +103,21 @@ test('an M3U channel with playlist catch-up plays and seeks a past programme', a
         // Watch live returns to the channel.
         await page.locator('#watch-live-btn').click();
         await expect(page.locator('#page-live')).toHaveClass(/active/);
+
+        // Programmes older than the guide's default 24 hours are loaded when
+        // the guide steps back to them, and are marked for catch-up while
+        // within the playlist's two days.
+        await page.evaluate(() => window.app.navigateTo('guide'));
+        expect(await page.evaluate(() => window.app.epgGuide.programmes
+            .some(programme => programme.title === 'Older M3U Programme'))).toBe(false);
+        const rangeRequests = [];
+        page.on('request', request => {
+            if (/\/api\/proxy\/epg\/\d+\?/.test(request.url())) rangeRequests.push(request.url());
+        });
+        await page.evaluate(() => window.app.epgGuide.navigate(-30));
+        const older = page.locator('.epg-program.catchup', { hasText: 'Older M3U Programme' });
+        await expect(older).toBeVisible();
+        expect(rangeRequests.some(url => url.includes('from=') && url.includes('to='))).toBe(true);
     } finally {
         await removeSource(page, playlist.id);
         await removeSource(page, guide.id);

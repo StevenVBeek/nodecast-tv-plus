@@ -184,7 +184,10 @@ const API = {
 
         // EPG
         epg: {
-            get: (sourceId) => API.request('GET', `/proxy/epg/${sourceId}`),
+            get: (sourceId, range = null) => {
+                const query = range ? `?${new URLSearchParams(range)}` : '';
+                return API.request('GET', `/proxy/epg/${sourceId}${query}`);
+            },
             getNow: (sourceId) => API.request('GET', `/proxy/epg/${sourceId}/now`),
             getForChannels: (sourceId, channelIds) => API.request('POST', `/proxy/epg/${sourceId}/channels`, { channelIds })
         },

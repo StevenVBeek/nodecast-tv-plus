@@ -134,6 +134,73 @@ class EpgGuide {
     navigate(hours) {
         this.timeOffset += hours;
         this.render();
+        this.loadEarlierProgrammes().then(loaded => {
+            if (loaded) this.render();
+        }).catch(err => {
+            console.warn('[EPG] Could not load earlier programmes:', err);
+        });
+    }
+
+    /**
+     * Load the part of the guide before the loaded range when the shown
+     * window starts earlier, so past programmes kept for catch-up can be
+     * reached. Returns true when programmes were added.
+     */
+    async loadEarlierProgrammes() {
+        if (!this.fullEpgLoaded || !Number.isFinite(this.loadedFrom)) return false;
+        const wanted = new Date();
+        wanted.setHours(wanted.getHours() + this.timeOffset, 0, 0, 0);
+        const earliest = Date.now() - EpgGuide.HISTORY_DAYS * 24 * 60 * 60 * 1000;
+        if (wanted.getTime() >= this.loadedFrom || this.loadedFrom <= earliest) return false;
+        if (this._earlierLoad) return this._earlierLoad;
+
+        const to = this.loadedFrom;
+        // One day per request, or more when the guide jumped further back.
+        const from = Math.max(earliest, Math.min(wanted.getTime(), to - 24 * 60 * 60 * 1000));
+        const generation = this._guideGeneration;
+        this._earlierLoad = (async () => {
+            try {
+                const data = await this._fetchFromSources('full', {
+                    from: new Date(from).toISOString(),
+                    to: new Date(to).toISOString()
+                });
+                // A full reload while this was pending replaced the data.
+                if (generation !== this._guideGeneration) return false;
+                const added = this._mergeProgrammes(data.programmes);
+                this.loadedFrom = from;
+                return added > 0;
+            } finally {
+                this._earlierLoad = null;
+            }
+        })();
+        const added = await this._earlierLoad;
+        // The shown window may still start earlier than the new range.
+        if (generation === this._guideGeneration && wanted.getTime() < this.loadedFrom) {
+            return (await this.loadEarlierProgrammes()) || added;
+        }
+        return added;
+    }
+
+    /** Add programmes not loaded yet; returns how many were added. */
+    _mergeProgrammes(programmes = []) {
+        let added = 0;
+        const touched = new Set();
+        for (const programme of programmes) {
+            const list = this.programmesByChannel.get(programme.channelId) || [];
+            const duplicate = list.some(existing => existing.start === programme.start
+                && existing.stop === programme.stop
+                && existing.title === programme.title);
+            if (duplicate) continue;
+            list.push(programme);
+            this.programmes.push(programme);
+            this.programmesByChannel.set(programme.channelId, list);
+            touched.add(list);
+            added++;
+        }
+        for (const list of touched) {
+            list.sort((a, b) => new Date(a.start) - new Date(b.start));
+        }
+        return added;
     }
 
     /**
@@ -221,7 +288,11 @@ class EpgGuide {
      * Fetch EPG data from sources
      */
     async fetchEpgData() {
+        const requestedAt = Date.now();
         const data = await this._fetchFromSources('full');
+        this._guideGeneration = (this._guideGeneration || 0) + 1;
+        // The default response covers the last 24 hours.
+        this.loadedFrom = requestedAt - 24 * 60 * 60 * 1000;
         this.channels = data.channels;
         this.programmes = data.programmes;
         this.channelMap = this._indexChannels(this.channels);
@@ -253,7 +324,7 @@ class EpgGuide {
         await this._loadFavorites();
     }
 
-    async _fetchFromSources(mode) {
+    async _fetchFromSources(mode, range = null) {
         const allSources = await API.sources.getAll();
         const sources = allSources.filter(source =>
             (source.type === 'epg' || source.type === 'xtream')
@@ -268,7 +339,7 @@ class EpgGuide {
         const results = await Promise.allSettled(sources.map(source =>
             mode === 'now'
                 ? API.proxy.epg.getNow(source.id)
-                : API.proxy.epg.get(source.id)
+                : (range ? API.proxy.epg.get(source.id, range) : API.proxy.epg.get(source.id))
         ));
         const successful = results.filter(result => result.status === 'fulfilled');
 
@@ -365,6 +436,8 @@ class EpgGuide {
         this.fullEpgLoaded = false;
         this.programmes = [];
         this.programmesByChannel = new Map();
+        this._guideGeneration = (this._guideGeneration || 0) + 1;
+        this.loadedFrom = null;
     }
 
     /**
@@ -1106,6 +1179,10 @@ class EpgGuide {
         }
     }
 }
+
+// Days of past programmes the server keeps for catch-up channels
+// (MAX_HISTORY_DAYS in server/services/epgHistory.js).
+EpgGuide.HISTORY_DAYS = 7;
 
 // Export
 window.EpgGuide = EpgGuide;

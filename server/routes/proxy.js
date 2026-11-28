@@ -610,9 +610,14 @@ router.get('/m3u/:sourceId', async (req, res) => {
 // EPG
 router.get('/epg/:sourceId', async (req, res) => {
     try {
-        res.json(epgGuideData.getFullGuide(req.params.sourceId));
+        // Optional `from`/`to` select another part of the guide (earlier
+        // days kept for catch-up); without them, the last and next 24 hours.
+        res.json(epgGuideData.getFullGuide(req.params.sourceId, Date.now(), {
+            from: req.query.from,
+            to: req.query.to
+        }));
     } catch (err) {
-        if (err instanceof TypeError) {
+        if (err instanceof TypeError || err.statusCode === 400) {
             return res.status(400).json({ error: err.message });
         }
         logSafeError('EPG proxy error:', err);
