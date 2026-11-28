@@ -170,7 +170,6 @@ class HomePage {
         const parts = [entry.kind === 'series' ? 'Series' : 'Movie'];
         if (meta.year) parts.push(meta.year);
         if (meta.ratingTen !== null) parts.push(`${meta.ratingTen}/10`);
-        if (meta.languageCode) parts.push(meta.languageCode);
         return parts.join(' \u00B7 ');
     }
 
