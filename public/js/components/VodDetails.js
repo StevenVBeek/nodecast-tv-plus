@@ -28,11 +28,11 @@
         const normalized = String(value)
             // Control and bidirectional override characters never belong in
             // display metadata and can disguise the surrounding text.
-            .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F‪-‮⁦-⁩]/g, '')
+            .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '')
             .replace(/\s+/g, ' ')
             .trim();
         if (normalized.length <= maxLength) return normalized;
-        return `${normalized.slice(0, maxLength - 1).trimEnd()}…`;
+        return `${normalized.slice(0, maxLength - 1).trimEnd()}\u2026`;
     }
 
     function firstText(values, maxLength) {
@@ -72,18 +72,18 @@
     }
 
     function yearFromName(name) {
-        const match = typeof name === 'string' ? name.match(/[([](\d{4})[)\]]\s*$/) : null;
-        return match ? parseYear(match[1]) : '';
+        const match = typeof name === 'string' ? name.match(/(?:[([](\d{4})[)\]]|\s[-\u2013|]\s*(\d{4}))\s*$/) : null;
+        return match ? parseYear(match[1] || match[2]) : '';
     }
 
     /**
      * Remove common provider decorations from a title for searching:
-     * a trailing "(2004)" and a leading language or quality tag such as
-     * "EN - ", "|NL| " or "[4K] ".
+     * a trailing "(2004)" or " - 2004" and a leading language or quality
+     * tag such as "EN - ", "|NL| " or "[4K] ".
      */
     function cleanTitle(name) {
         let result = text(name, 300);
-        result = result.replace(/\s*[([]\d{4}[)\]]\s*$/, '');
+        result = result.replace(/\s*(?:[([]\d{4}[)\]]|\s[-\u2013|]\s*\d{4})\s*$/, '');
         for (let i = 0; i < 2; i += 1) {
             result = result
                 .replace(/^\s*[|[(]\s*[A-Za-z0-9+]{2,6}\s*[|\])]\s*[-:|]?\s*/, '')

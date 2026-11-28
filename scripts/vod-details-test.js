@@ -15,7 +15,7 @@ const vodInfo = {
         o_name: 'The Chronicles of Riddick',
         cover_big: 'https://image.example.test/w600/poster.jpg',
         backdrop_path: ['https://image.example.test/w1280/backdrop.jpg'],
-        plot: '  After years of outrunning‮ bounty hunters,\n escaped convict Riddick...  ',
+        plot: '  After years of outrunning\u202E bounty hunters,\n escaped convict Riddick...  ',
         cast: 'Vin Diesel, Thandie Newton',
         director: 'David Twohy',
         genre: 'Action, Science Fiction, action',
@@ -73,6 +73,11 @@ assert.deepEqual(VodDetails.facts(sparse).map(fact => fact.text), ['1999', '4/5'
 assert.equal(sparse.poster, '');
 assert.equal(VodDetails.links(sparse)[0].url, 'https://www.imdb.com/find/?q=Sparse%20Movie%201999&s=tt&ttype=ft');
 assert.equal(VodDetails.cleanTitle('|EN| [4K] Movie Title (2020)'), 'Movie Title');
+assert.equal(VodDetails.cleanTitle('Splitting Up Together - 2018'), 'Splitting Up Together');
+assert.equal(VodDetails.normalize('series', { name: 'Splitting Up Together - 2018' }).year, '2018');
+assert.equal(VodDetails.cleanTitle('Blade Runner 2049'), 'Blade Runner 2049', 'a year that is part of the title is kept');
+assert.equal(VodDetails.cleanTitle('Show \u2013 2019'), 'Show');
+assert.equal(VodDetails.cleanTitle('Spider-2000'), 'Spider-2000', 'a hyphen inside the title is kept');
 
 // Empty provider responses ({ info: [] }) are handled like missing details.
 assert.equal(VodDetails.normalize('movie', { name: 'X' }, { info: [], movie_data: [] }).title, 'X');
@@ -124,7 +129,7 @@ assert.equal(VodDetails.parseTrailerId('https://youtu.be/cSqQxoT3wMQ'), 'cSqQxoT
 const hostile = VodDetails.normalize('movie', { name: 'A & B <img src=x onerror=alert(1)>' });
 assert.ok(VodDetails.links(hostile)[0].url.startsWith('https://www.imdb.com/find/?q=A%20%26%20B%20%3Cimg'),
     'search text is URL encoded');
-assert.equal(VodDetails.text('x'.repeat(10), 5), 'xxxx…');
+assert.equal(VodDetails.text('x'.repeat(10), 5), 'xxxx\u2026');
 
 assert.equal(VodDetails.formatRuntime(45 * 60), '45 min');
 assert.equal(VodDetails.formatRuntime(2 * 3600), '2h');
