@@ -143,9 +143,119 @@ test('a past programme plays from the provider archive and can be sought', async
     await page.evaluate(() => document.getElementById('modal').classList.remove('active'));
     await openGuideInThePast(page);
 
+    // Two starts committed while the same session deletion is pending: the
+    // later choice plays, whichever finishes waiting first.
+    await page.evaluate(() => {
+        const watch = window.app.pages.watch;
+        const release = watch.releaseProviderStreams.bind(watch);
+        window.__commitReleases = 0;
+        watch.releaseProviderStreams = (...args) => {
+            window.__commitReleases += 1;
+            return release(...args);
+        };
+        watch.pendingSessionTeardowns.add(new Promise(resolve => { window.__finishSharedTeardown = resolve; }));
+    });
+    await archived.click();
+    await page.locator('#modal-catchup-watch').click();
+    await expect.poll(() => page.evaluate(() => window.__commitReleases)).toBe(1);
+    await current.click();
+    await page.locator('#modal-catchup-watch').click();
+    await expect.poll(() => page.evaluate(() => window.__commitReleases)).toBe(2);
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.clear();
+        window.__finishSharedTeardown();
+    });
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.content?.title)).toBe('Current Test Programme');
+    await page.waitForTimeout(2000);
+    expect(await page.evaluate(() => window.app.pages.watch.content?.title)).toBe('Current Test Programme');
+
+    // A seek and then a guide start waiting behind the same deletion: the
+    // guide start is the later choice and plays.
+    await expect(page.locator('#page-watch')).toHaveClass(/active/);
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.add(new Promise(resolve => { window.__finishSeekStartTeardown = resolve; }));
+    });
+    const releasesBeforeSeek = await page.evaluate(() => window.__commitReleases);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(300); });
+    await expect.poll(() => page.evaluate(() => window.__commitReleases)).toBe(releasesBeforeSeek + 1);
+    await openGuideInThePast(page);
+    await archived.click();
+    await page.locator('#modal-catchup-watch').click();
+    await expect.poll(() => page.evaluate(() => window.__commitReleases)).toBe(releasesBeforeSeek + 2);
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.clear();
+        window.__finishSeekStartTeardown();
+    });
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.content?.title)).toBe('Archived Test Programme');
+    await page.waitForTimeout(2000);
+    expect(await page.evaluate(() => window.app.pages.watch.content?.title)).toBe('Archived Test Programme');
+    await page.evaluate(() => window.app.pages.watch.stop({ saveHistory: false }));
+    await openGuideInThePast(page);
+
+    // A newer guide choice still waiting for the provider while an older
+    // committed start finishes: the older one loads in the background and
+    // the newer one then plays.
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.add(new Promise(resolve => { window.__finishOlderStart = resolve; }));
+    });
+    const releasesBeforeOlder = await page.evaluate(() => window.__commitReleases);
+    await archived.click();
+    await page.locator('#modal-catchup-watch').click();
+    await expect.poll(() => page.evaluate(() => window.__commitReleases)).toBe(releasesBeforeOlder + 1);
+    let releaseNewerStart;
+    const newerStartHeld = new Promise(resolve => { releaseNewerStart = resolve; });
+    let newerStartRequests = 0;
+    await page.route('**/api/proxy/xtream/*/catchup/**', async route => {
+        newerStartRequests += 1;
+        await newerStartHeld;
+        await route.continue();
+    });
+    await current.click();
+    await page.locator('#modal-catchup-watch').click();
+    await expect.poll(() => newerStartRequests).toBe(1);
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.clear();
+        window.__finishOlderStart();
+    });
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.content?.title)).toBe('Archived Test Programme');
+    await expect(page.locator('#page-guide')).toHaveClass(/active/);
+    await expect(page.locator('#modal-title')).toHaveText('Current Test Programme');
+    releaseNewerStart();
+    await expect(page.locator('#page-watch')).toHaveClass(/active/);
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.content?.title)).toBe('Current Test Programme');
+    await page.unroute('**/api/proxy/xtream/*/catchup/**');
+    await page.evaluate(() => window.app.pages.watch.stop({ saveHistory: false }));
+    await openGuideInThePast(page);
+
     await archived.click();
     await expect(page.locator('#modal')).toContainText('The provider keeps 2 days of this channel.');
+    // Once the current stream is being closed for the start, closing the
+    // dialog no longer cancels it: a pending session deletion holds the
+    // start while the viewer closes the dialog.
+    await page.evaluate(() => {
+        const watch = window.app.pages.watch;
+        const release = watch.releaseProviderStreams.bind(watch);
+        window.__releasing = 0;
+        watch.releaseProviderStreams = (...args) => {
+            window.__releasing += 1;
+            return release(...args);
+        };
+        watch.pendingSessionTeardowns.add(new Promise(resolve => { window.__finishStartTeardown = resolve; }));
+    });
     await page.locator('#modal-catchup-watch').click();
+    await expect.poll(() => page.evaluate(() => window.__releasing)).toBe(1);
+    // Closing the dialog and even leaving the guide no longer cancel it: the
+    // programme starts in the background, as other playback continues there.
+    await page.evaluate(() => document.getElementById('modal').classList.remove('active'));
+    await page.evaluate(() => window.app.navigateTo('home'));
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.clear();
+        window.__finishStartTeardown();
+    });
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.content?.title)).toBe('Archived Test Programme');
+    await expect.poll(() => page.evaluate(() => document.querySelector('#watch-video')?.currentTime || 0)).toBeGreaterThan(1);
+    expect(await page.evaluate(() => window.app.currentPage)).toBe('home');
+    await page.evaluate(() => window.app.navigateTo('watch'));
 
     await expect(page.locator('#page-watch')).toHaveClass(/active/);
     await expect(page.locator('#watch-title')).toHaveText('Archived Test Programme');
@@ -221,7 +331,168 @@ test('a past programme plays from the provider archive and can be sought', async
     await expect.poll(() => page.evaluate(() => window.app.pages.watch.getCurrentPlaybackTime()))
         .toBeGreaterThan(2102);
     await page.unroute('**/api/probe?**');
-    expect(await page.evaluate(() => document.querySelector('#watch-video').paused)).toBe(false);
+    await expect.poll(() => page.evaluate(() => document.querySelector('#watch-video').paused)).toBe(false);
+
+    // Holds selected requests to an endpoint until released, counting all.
+    const holdRequests = async (pattern, heldNumbers) => {
+        const state = { count: 0, releases: {} };
+        await page.route(pattern, async route => {
+            state.count += 1;
+            const number = state.count;
+            if (heldNumbers.includes(number)) {
+                await new Promise(resolve => { state.releases[number] = resolve; });
+            }
+            await route.continue();
+        });
+        return state;
+    };
+    const watchState = () => page.evaluate(() => ({
+        time: window.app.pages.watch.getCurrentPlaybackTime(),
+        paused: document.querySelector('#watch-video').paused
+    }));
+
+    // Pause pressed while the provider prepares a seek is kept.
+    let prepare = await holdRequests('**/api/proxy/xtream/*/catchup/**', [1]);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(2700); });
+    await expect.poll(() => prepare.count).toBe(1);
+    await page.evaluate(() => window.app.pages.watch.togglePlay());
+    prepare.releases[1]();
+    await expect.poll(async () => (await watchState()).time).toBeGreaterThanOrEqual(2700);
+    await page.waitForTimeout(2000);
+    expect((await watchState()).paused).toBe(true);
+    await page.unroute('**/api/proxy/xtream/*/catchup/**');
+
+    // Play pressed while a paused seek is prepared is kept as well, also
+    // when the old stream can no longer play (for example, it has ended).
+    prepare = await holdRequests('**/api/proxy/xtream/*/catchup/**', [1]);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(1200); });
+    await expect.poll(() => prepare.count).toBe(1);
+    await page.evaluate(() => {
+        const video = document.querySelector('#watch-video');
+        video.play = () => Promise.reject(new DOMException('The old stream has ended', 'NotSupportedError'));
+        try {
+            window.app.pages.watch.togglePlay();
+        } finally {
+            delete video.play;
+        }
+    });
+    prepare.releases[1]();
+    // The playback time already counts from the new position while the new
+    // stream loads, so wait for it to play rather than reading it once.
+    await expect.poll(async () => (await watchState()).time).toBeGreaterThan(1202);
+    await expect.poll(async () => (await watchState()).paused).toBe(false);
+    await page.unroute('**/api/proxy/xtream/*/catchup/**');
+
+    // Three overlapping seeks: the latest position wins, even when an older
+    // seek finishes in between and an older answer arrives last but one.
+    const probesHeld = await holdRequests('**/api/probe?**', [1]);
+    prepare = await holdRequests('**/api/proxy/xtream/*/catchup/**', [2, 3]);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(1500); });
+    await expect.poll(() => probesHeld.count).toBe(1);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(2100); });
+    await expect.poll(() => prepare.count).toBe(2);
+    probesHeld.releases[1]();
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(2700); });
+    await expect.poll(() => prepare.count).toBe(3);
+    prepare.releases[2]();
+    await page.waitForTimeout(1000);
+    prepare.releases[3]();
+    await expect.poll(async () => (await watchState()).time).toBeGreaterThanOrEqual(2700);
+    await page.waitForTimeout(2000);
+    expect((await watchState()).time).toBeGreaterThanOrEqual(2700);
+    await page.unroute('**/api/probe?**');
+    await page.unroute('**/api/proxy/xtream/*/catchup/**');
+
+    // Leaving the Watch page while the provider answers a paused seek
+    // cancels it and clears its loading indicator for the stream that stays.
+    await page.evaluate(() => document.querySelector('#watch-video').pause());
+    const spinnerSeek = await holdRequests('**/api/proxy/xtream/*/catchup/**', [1]);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(600); });
+    await expect.poll(() => spinnerSeek.count).toBe(1);
+    await expect(page.locator('#watch-loading')).toHaveClass(/show/);
+    await page.evaluate(() => window.app.navigateTo('home'));
+    spinnerSeek.releases[1]();
+    await expect(page.locator('#watch-loading')).not.toHaveClass(/show/);
+    await page.unroute('**/api/proxy/xtream/*/catchup/**');
+    await page.evaluate(() => window.app.navigateTo('watch'));
+    await page.evaluate(() => document.querySelector('#watch-video').play());
+    await expect.poll(async () => (await watchState()).paused).toBe(false);
+
+    // Leaving the Watch page while a seek waits for the current stream to
+    // close completes the seek in the background instead of abandoning it.
+    await page.evaluate(() => {
+        const watch = window.app.pages.watch;
+        const release = watch.releaseProviderStreams.bind(watch);
+        window.__seekReleasing = 0;
+        watch.releaseProviderStreams = (...args) => {
+            window.__seekReleasing += 1;
+            return release(...args);
+        };
+        watch.pendingSessionTeardowns.add(new Promise(resolve => { window.__finishSeekTeardown = resolve; }));
+    });
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(1800); });
+    await expect.poll(() => page.evaluate(() => window.__seekReleasing)).toBe(1);
+    await page.evaluate(() => window.app.navigateTo('home'));
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.clear();
+        window.__finishSeekTeardown();
+    });
+    await expect.poll(async () => (await watchState()).time).toBeGreaterThanOrEqual(1800);
+    await expect.poll(async () => (await watchState()).time).toBeLessThan(2700);
+    await expect.poll(async () => (await watchState()).paused).toBe(false);
+    expect(await page.evaluate(() => window.app.currentPage)).toBe('home');
+    await page.evaluate(() => window.app.navigateTo('watch'));
+
+    // A newer seek that fails before it closes anything does not cancel a
+    // seek that is already closing the current stream: that one still plays.
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.add(new Promise(resolve => { window.__finishCommittedTeardown = resolve; }));
+    });
+    const releasesBeforeFailure = await page.evaluate(() => window.__seekReleasing);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(900); });
+    await expect.poll(() => page.evaluate(() => window.__seekReleasing)).toBe(releasesBeforeFailure + 1);
+    let failedAnswers = 0;
+    await page.route('**/api/proxy/xtream/*/catchup/**', async route => {
+        failedAnswers += 1;
+        await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Temporarily unavailable' }) });
+    });
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(1500); });
+    await expect.poll(() => failedAnswers).toBe(1);
+    await page.waitForTimeout(500);
+    await page.unroute('**/api/proxy/xtream/*/catchup/**');
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.clear();
+        window.__finishCommittedTeardown();
+    });
+    await expect.poll(async () => (await watchState()).time).toBeGreaterThanOrEqual(900);
+    await expect.poll(async () => (await watchState()).time).toBeLessThan(1500);
+    await expect.poll(async () => (await watchState()).paused).toBe(false);
+
+    // A newer seek still waiting for the provider while an older committed
+    // seek fills the gap is not cancelled by it: the newer position wins.
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.add(new Promise(resolve => { window.__finishGapTeardown = resolve; }));
+    });
+    const releasesBeforeGap = await page.evaluate(() => window.__seekReleasing);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(600); });
+    await expect.poll(() => page.evaluate(() => window.__seekReleasing)).toBe(releasesBeforeGap + 1);
+    const newerSeek = await holdRequests('**/api/proxy/xtream/*/catchup/**', [1]);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(2000); });
+    await expect.poll(() => newerSeek.count).toBe(1);
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.clear();
+        window.__finishGapTeardown();
+    });
+    await expect.poll(async () => (await watchState()).time).toBeGreaterThanOrEqual(600);
+    await expect.poll(async () => (await watchState()).time).toBeLessThan(2000);
+    newerSeek.releases[1]();
+    // The remux starts at the whole minute before the requested position.
+    await expect.poll(async () => (await watchState()).time).toBeGreaterThanOrEqual(1980);
+    await page.waitForTimeout(1500);
+    expect((await watchState()).time).toBeGreaterThanOrEqual(1980);
+    await page.unroute('**/api/proxy/xtream/*/catchup/**');
+    await expect.poll(async () => (await watchState()).paused).toBe(false);
 
     // The end of the programme is requested just before its stop, which the
     // server accepts, instead of an empty range.
@@ -297,6 +568,37 @@ test('a past programme plays from the provider archive and can be sought', async
     expect(await selections()).toEqual({ quality: 'auto', audio: audioTrack, audioExplicit: true, subtitlesExplicit: true });
     await page.unroute('**/api/transcode/session');
 
+    // Watch live and then a guide start waiting behind the same deletion:
+    // the guide start is the later choice and plays, live does not start.
+    await page.evaluate(() => {
+        const channelList = window.app.channelList;
+        const play = channelList.playChannelRecord.bind(channelList);
+        window.__liveStarts = 0;
+        channelList.playChannelRecord = (...args) => {
+            window.__liveStarts += 1;
+            return play(...args);
+        };
+        window.app.pages.watch.pendingSessionTeardowns.add(new Promise(resolve => { window.__finishLiveTeardown = resolve; }));
+    });
+    const releasesBeforeLive = await page.evaluate(() => window.__commitReleases);
+    await page.locator('#watch-live-btn').click();
+    await expect(page.locator('#page-live')).toHaveClass(/active/);
+    await expect.poll(() => page.evaluate(() => window.__commitReleases)).toBe(releasesBeforeLive + 1);
+    await openGuideInThePast(page);
+    await archived.click();
+    await page.locator('#modal-catchup-watch').click();
+    await expect.poll(() => page.evaluate(() => window.__commitReleases)).toBe(releasesBeforeLive + 2);
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.clear();
+        window.__finishLiveTeardown();
+    });
+    await expect(page.locator('#page-watch')).toHaveClass(/active/);
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.content?.title)).toBe('Archived Test Programme');
+    await page.waitForTimeout(2000);
+    expect(await page.evaluate(() => window.__liveStarts)).toBe(0);
+    await expect(page.locator('#page-watch')).toHaveClass(/active/);
+    await expect.poll(async () => (await watchState()).paused).toBe(false);
+
     // Watch live while a seek waits for the provider wins over the seek.
     let releaseSeek;
     const seekHeld = new Promise(resolve => { releaseSeek = resolve; });
@@ -305,10 +607,55 @@ test('a past programme plays from the provider archive and can be sought', async
         await route.continue();
     });
     await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(3000); });
+    // A selection made while Watch live waits for the archive to close wins,
+    // also when it selects the channel that is already current. A pending
+    // session deletion keeps Watch live waiting here.
+    await page.evaluate(sourceId => {
+        const channelList = window.app.channelList;
+        // Live TV was on this channel before the archive started.
+        channelList.currentChannel = channelList.currentChannel
+            || (channelList.guideChannels || channelList.channels)
+                .find(item => String(item.sourceId) === String(sourceId) && String(item.streamId) === '1501');
+        const play = channelList.playChannelRecord.bind(channelList);
+        window.__liveSelections = 0;
+        channelList.playChannelRecord = (...args) => {
+            window.__liveSelections += 1;
+            return play(...args);
+        };
+        window.app.pages.watch.pendingSessionTeardowns.add(new Promise(resolve => {
+            window.__finishTeardown = resolve;
+        }));
+        // A session start the server has not answered yet.
+        window.app.pages.watch.pendingSessionStarts.add(new Promise(resolve => {
+            window.__finishStart = resolve;
+        }));
+    }, source.id);
     await page.locator('#watch-live-btn').click();
     await expect(page.locator('#page-live')).toHaveClass(/active/);
+    await page.evaluate(async () => {
+        const channelList = window.app.channelList;
+        // Reselect the channel that is already current.
+        await channelList.playChannelRecord(channelList.currentChannel);
+        // The viewer's new live playback runs in a managed session.
+        window.app.player.currentSessionId = 'viewer-live-session';
+    });
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionTeardowns.clear();
+        window.__finishTeardown();
+    });
+    await page.waitForTimeout(500);
+    // Once the pending start settles, the cleanup for the replaced Watch
+    // live must not stop the viewer's newer playback.
+    await page.evaluate(() => {
+        window.app.pages.watch.pendingSessionStarts.clear();
+        window.__finishStart();
+    });
+    await page.waitForTimeout(1000);
+    expect(await page.evaluate(() => window.app.player.currentSessionId)).toBe('viewer-live-session');
+    await page.evaluate(() => { window.app.player.currentSessionId = null; });
     releaseSeek();
     await page.waitForTimeout(2000);
+    expect(await page.evaluate(() => window.__liveSelections)).toBe(1);
     await page.unroute('**/api/proxy/xtream/*/catchup/**');
     await expect(page.locator('#page-live')).toHaveClass(/active/);
     await expect(page.locator('#page-watch')).not.toHaveClass(/active/);
@@ -395,14 +742,78 @@ test('catch-up starts and seeks on a provider account limited to one stream', as
     await expect.poll(() => page.evaluate(() => window.app.pages.watch.getCurrentPlaybackTime()))
         .toBeGreaterThan(1201);
 
+    let archiveRequests = 0;
+    await page.route('**/api/proxy/xtream/*/catchup/**', async route => {
+        archiveRequests += 1;
+        await route.continue();
+    });
+
+    // A second seek while the first one's session deletion is still pending
+    // waits for that deletion as well.
+    const deletesBefore = slowDeletes;
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(1800); });
+    await expect.poll(() => slowDeletes).toBe(deletesBefore + 1);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(3000); });
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.getCurrentPlaybackTime()))
+        .toBeGreaterThan(3001);
+    expect((await singleStreamConnections(username)).refused).toEqual([]);
+
+    // A seek into the loaded part while that stream's session is already
+    // being deleted reloads the archive instead of seeking a retired stream.
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.currentSessionId)).toBeTruthy();
+    const requestsBefore = archiveRequests;
+    const deletesBeforeRetire = slowDeletes;
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(600); });
+    await expect.poll(() => slowDeletes).toBe(deletesBeforeRetire + 1);
+    const inPlaceTarget = await page.evaluate(() => {
+        const watch = window.app.pages.watch;
+        const video = document.querySelector('#watch-video');
+        const start = watch.catchupStreamOffset + watch.playbackTimeOffset;
+        return start + Math.max(0, video.seekable.length ? video.seekable.start(0) : 0) + 1;
+    });
+    await page.evaluate(target => { void window.app.pages.watch.seekToContentTime(target); }, inPlaceTarget);
+    await expect.poll(() => archiveRequests).toBe(requestsBefore + 2);
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.getCurrentPlaybackTime()))
+        .toBeGreaterThan(inPlaceTarget + 1);
+    await page.unroute('**/api/proxy/xtream/*/catchup/**');
+
+    // Session starts the server has begun but not yet answered already hold
+    // the provider connection: the server starts FFmpeg before it replies.
+    const slowStarts = { answered: 0, received: 0 };
+    await page.route('**/api/transcode/session', async route => {
+        if (route.request().method() !== 'POST') return route.fallback();
+        const response = await route.fetch();
+        slowStarts.received += 1;
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        await route.fulfill({ response });
+        slowStarts.answered += 1;
+    });
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.currentSessionId)).toBeTruthy();
+    // A second seek while the first seek's session start is pending.
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(1500); });
+    await expect.poll(() => slowStarts.received).toBe(1);
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(2100); });
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.getCurrentPlaybackTime()), { timeout: 30_000 })
+        .toBeGreaterThan(2101);
+    expect((await singleStreamConnections(username)).refused).toEqual([]);
+    // Watch live while a seek's session start is pending.
+    await expect.poll(() => page.evaluate(() => window.app.pages.watch.currentSessionId)).toBeTruthy();
+    const receivedBeforeLive = slowStarts.received;
+    await page.evaluate(() => { void window.app.pages.watch.seekToContentTime(900); });
+    await expect.poll(() => slowStarts.received).toBe(receivedBeforeLive + 1);
     // Watch live from a managed archive session waits until the session has
     // closed its provider connection.
     await page.locator('#watch-live-btn').click();
     await expect(page.locator('#page-live')).toHaveClass(/active/);
+    // Leaving Live TV while Watch live waits does not cancel it: the archive
+    // is already stopped, and live playback continues in the background.
+    await page.evaluate(() => window.app.navigateTo('home'));
     await expect.poll(() => slowDeletes).toBeGreaterThanOrEqual(2);
     await expect.poll(() => page.evaluate(() => document.querySelector('#video-player')?.currentTime || 0))
         .toBeGreaterThan(1);
+    expect(await page.evaluate(() => window.app.currentPage)).toBe('home');
     await page.unroute('**/api/transcode/*');
+    await page.unroute('**/api/transcode/session');
 
     const connections = await singleStreamConnections(username);
     expect(connections.refused).toEqual([]);

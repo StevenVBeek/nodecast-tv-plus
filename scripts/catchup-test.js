@@ -119,6 +119,13 @@ function testArchiveListingStatus() {
     assert.equal(catchup.archiveListingStatus({ epg_listings: 'x' }, now - 90 * MINUTE, now), null);
     assert.equal(catchup.archiveListingStatus(table, NaN, now), null);
 
+    // A table listed while the programme was still on air does not refuse
+    // it after it has ended: the provider had not marked it yet.
+    const listedOnAir = { epg_listings: [listing(now - 60 * MINUTE, now - MINUTE, 0)] };
+    assert.equal(catchup.archiveListingStatus(listedOnAir, now - 30 * MINUTE, now - 2 * MINUTE), null);
+    assert.equal(catchup.archiveListingStatus(listedOnAir, now - 30 * MINUTE, now), false);
+    assert.doesNotThrow(() => catchup.assertArchived(listedOnAir, now - 30 * MINUTE, now - 2 * MINUTE));
+
     assert.doesNotThrow(() => catchup.assertArchived(table, now - 150 * MINUTE, now));
     assert.doesNotThrow(() => catchup.assertArchived(null, now - 90 * MINUTE, now));
     assert.throws(() => catchup.assertArchived(table, now - 90 * MINUTE, now),
@@ -160,17 +167,27 @@ function startProvider(timeshiftRequests, archiveTableRequests) {
                     res.writeHead(500);
                     return res.end();
                 }
-                // Hourly listings for the last day; the gap channel has
-                // none of its past programmes in the archive.
+                // Hourly listings for the last day, the last one on air from
+                // half an hour ago (anchored to now, so the result does not
+                // depend on the time of day); the gap channel has none of
+                // its past programmes in the archive.
                 const hour = 60 * MINUTE;
-                const base = Math.floor(Date.now() / hour) * hour;
+                const now = Date.now();
+                if (streamId === '2005') {
+                    // On air when listed, ending three seconds later.
+                    return json({ epg_listings: [{
+                        start_timestamp: String(Math.floor((now - 30 * MINUTE) / 1000)),
+                        stop_timestamp: String(Math.ceil((now + 3000) / 1000)),
+                        has_archive: 0
+                    }] });
+                }
                 const listings = [];
-                for (let index = -24; index <= 1; index++) {
-                    const from = base + index * hour;
+                for (let index = -24; index <= 0; index++) {
+                    const from = Math.floor((now - 30 * MINUTE) / 1000) * 1000 + index * hour;
                     listings.push({
                         start_timestamp: String(from / 1000),
                         stop_timestamp: String((from + hour) / 1000),
-                        has_archive: streamId === '2003' || from + hour > Date.now() ? 0 : 1
+                        has_archive: streamId === '2003' || from + hour > now ? 0 : 1
                     });
                 }
                 return json({ epg_listings: listings });
@@ -183,7 +200,9 @@ function startProvider(timeshiftRequests, archiveTableRequests) {
                     // Advertises an archive, but the provider guide has none of its programmes.
                     { num: 3, name: 'Gap News', stream_id: 2003, category_id: '1', tv_archive: 1, tv_archive_duration: 3 },
                     // The provider guide cannot be read for this channel.
-                    { num: 4, name: 'Quiet News', stream_id: 2004, category_id: '1', tv_archive: 1, tv_archive_duration: 3 }
+                    { num: 4, name: 'Quiet News', stream_id: 2004, category_id: '1', tv_archive: 1, tv_archive_duration: 3 },
+                    // Its programme ends shortly after the guide is read.
+                    { num: 5, name: 'Late News', stream_id: 2005, category_id: '1', tv_archive: 1, tv_archive_duration: 3 }
                 ]);
             }
             return json([]);
@@ -330,6 +349,14 @@ async function testRoute() {
         assert.equal(onAir.status, 200, JSON.stringify(onAir.payload));
         // Without a readable provider guide, playback decides.
         assert.equal((await request(route(2004, start, end))).status, 200);
+        // A programme on air when the provider guide was read is not refused
+        // from the cached guide once it has ended.
+        const lateStart = new Date(minute - 10 * MINUTE).toISOString();
+        const lateEnd = new Date(minute + 50 * MINUTE).toISOString();
+        assert.equal((await request(route(2005, lateStart, lateEnd))).status, 200);
+        await new Promise(resolve => setTimeout(resolve, 5000));
+        const afterEnd = await request(route(2005, lateStart, lateEnd));
+        assert.equal(afterEnd.status, 200, JSON.stringify(afterEnd.payload));
         assert.equal(timeshiftRequests.length, 1, 'No request opens a recording.');
 
         assert.equal((await request(route(2002, start, end))).status, 404, 'Channels without an archive have no catch-up.');

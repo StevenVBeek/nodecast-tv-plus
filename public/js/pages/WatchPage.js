@@ -143,6 +143,11 @@ class WatchPage {
         // the stream. The teardown pauses the media element, which is not the
         // viewer's choice; null means the element's own state applies.
         this.playingIntent = null;
+        // Transcode session deletions still waiting for the server, and
+        // whether the loaded stream's session is already being deleted.
+        this.pendingSessionTeardowns = new Set();
+        this.pendingSessionStarts = new Set();
+        this.sessionRetired = false;
         this.currentTranscodeOptions = null;
         this.seekChanging = false;
         this.progressScrubbing = false;
@@ -282,6 +287,7 @@ class WatchPage {
         });
         this.video?.addEventListener('seeking', () => this.ensureSelectedSubtitleWindow({ prioritize: true }));
         this.video?.addEventListener('loadedmetadata', () => {
+            this.sessionRetired = false;
             this.onMetadataLoaded();
             this.updateSubtitleOverlayGeometry();
             this.scheduleSelectedSubtitleRestore();
@@ -397,7 +403,7 @@ class WatchPage {
      * @param {Object} content - Movie or episode info
      * @param {string} streamUrl - Stream URL
      */
-    async play(content, streamUrl, { autoPlay = true, selections = null } = {}) {
+    async play(content, streamUrl, { autoPlay = true, selections = null, navigate = true } = {}) {
         // The paused start belongs to this request: a superseded request
         // finishing later must not clear it for the one that replaced it.
         const playRequest = (this._playRequestId || 0) + 1;
@@ -444,7 +450,7 @@ class WatchPage {
         this.nextEpisodeDismissed = false;
 
         // Navigate to watch page
-        this.app.navigateTo('watch', true);
+        if (navigate) this.app.navigateTo('watch', true);
 
         // Scroll to top
         document.getElementById('page-watch')?.scrollTo(0, 0);
@@ -650,7 +656,23 @@ class WatchPage {
     /**
      * Start a HLS transcode session
      */
-    async startTranscodeSession(url, options = {}, playId = this._diagnosticPlayId) {
+    /**
+     * Session start requests still waiting for the server. The server has
+     * already connected FFmpeg to the provider when it answers, so releasing
+     * the provider stream has to wait for them as well.
+     */
+    trackSessionStart(attempt) {
+        const settled = attempt.then(() => {}, () => {});
+        (this.pendingSessionStarts ||= new Set()).add(settled);
+        settled.finally(() => this.pendingSessionStarts.delete(settled));
+        return attempt;
+    }
+
+    startTranscodeSession(url, options = {}, playId = this._diagnosticPlayId) {
+        return this.trackSessionStart(this.requestTranscodeSession(url, options, playId));
+    }
+
+    async requestTranscodeSession(url, options = {}, playId = this._diagnosticPlayId) {
         try {
             this.assertPlaybackRequestCurrent(playId);
             console.log('[WatchPage] Starting HLS transcode session...', options);
@@ -725,11 +747,19 @@ class WatchPage {
         if (this.currentSessionId) {
             const sessionId = this.currentSessionId;
             this.currentSessionId = null;
+            // The loaded stream belongs to this session; it cannot be seeked
+            // in place any more once its deletion has started.
+            this.sessionRetired = true;
             console.log('[WatchPage] Stopping transcode session:', sessionId);
+            const teardown = fetch(NodeCastUrl.resolve(`/api/transcode/${sessionId}`), { method: 'DELETE' })
+                .catch(err => console.error('Failed to stop session:', err));
+            // Callers that find no session must still be able to wait for
+            // one whose deletion another caller started.
+            (this.pendingSessionTeardowns ||= new Set()).add(teardown);
             try {
-                await fetch(NodeCastUrl.resolve(`/api/transcode/${sessionId}`), { method: 'DELETE' });
-            } catch (err) {
-                console.error('Failed to stop session:', err);
+                await teardown;
+            } finally {
+                this.pendingSessionTeardowns.delete(teardown);
             }
         }
     }
@@ -925,7 +955,7 @@ class WatchPage {
 
         // Stop any existing playback
         if (!skipStop) {
-            this.stop();
+            this.stop({ reload: true });
         } else {
             this.finishBrowserPlayback('browser_replaced');
             this._diagnosticPlayId += 1;
@@ -1441,7 +1471,10 @@ class WatchPage {
         if (this.volumeSlider) this.volumeSlider.value = savedVolume;
     }
 
-    stop({ saveHistory = true } = {}) {
+    stop({ saveHistory = true, reload = false } = {}) {
+        // Stopping playback, other than to load the next stream, also cancels
+        // catch-up seeks that are still waiting for the provider.
+        if (!reload) this.beginCatchupRequest();
         this.playbackProbeController?.abort();
         this.playbackProbeController = null;
         this.audioRecovery?.dispose();
@@ -1510,8 +1543,10 @@ class WatchPage {
             this.startPaused = !this.playingIntent;
             return;
         }
-        // An explicit choice replaces any intent carried by a reload.
-        this.playingIntent = null;
+        // An explicit choice replaces any intent carried by a reload. While a
+        // seek waits for the provider, it is also what the new stream starts
+        // with, whether or not the old stream can still play.
+        this.playingIntent = this.seekChanging ? this.video.paused : null;
         if (this.audioRecovery?.togglePendingPlayback()) return;
         if (this.video.paused) {
             this.video.play().catch(console.error);
@@ -1599,11 +1634,13 @@ class WatchPage {
     }
 
     async seekToContentTime(requestedTime) {
-        if (!this.video || this.seekChanging) return;
+        if (!this.video) return;
+        // The latest catch-up seek supersedes any earlier one still pending.
         if (this.catchup) {
             await this.seekCatchup(requestedTime);
             return;
         }
+        if (this.seekChanging) return;
 
         const operationPlayId = this._diagnosticPlayId;
         const duration = this.getPlaybackDuration();
@@ -3278,15 +3315,33 @@ class WatchPage {
      * the next stream first can be refused by a provider account limited to
      * one stream. Direct and remux streams close with their browser request.
      */
-    async releaseProviderStreams() {
+    async releaseProviderStreams({ isCurrent = () => true } = {}) {
         const livePlayer = this.app?.player;
-        if (livePlayer?.currentSessionId) {
-            livePlayer.stop?.({ skipSessionCleanup: true });
+        const release = async () => {
+            if (livePlayer?.currentSessionId) {
+                livePlayer.stop?.({ skipSessionCleanup: true });
+            }
+            await Promise.all([
+                this.stopTranscodeSession(),
+                livePlayer?.stopTranscodeSession?.(),
+                // Deletions started earlier, by an overlapping seek or a stop.
+                ...(this.pendingSessionTeardowns || []),
+                ...(livePlayer?.pendingSessionTeardowns || [])
+            ]);
+        };
+        await release();
+        // A session start still waiting for the server already holds a
+        // provider connection: wait for it, then close what it opened. A
+        // superseded start deletes its own session before it settles.
+        // The caller's action may have been replaced while waiting; its
+        // follow-up cleanup must then not stop the newer playback.
+        for (let round = 0; round < 5; round++) {
+            const starts = [...(this.pendingSessionStarts || []), ...(livePlayer?.pendingSessionStarts || [])];
+            if (starts.length === 0) break;
+            await Promise.all(starts);
+            if (!isCurrent()) return;
+            await release();
         }
-        await Promise.all([
-            this.stopTranscodeSession(),
-            livePlayer?.stopTranscodeSession?.()
-        ]);
     }
 
     async playCatchup(channel, programme, options = {}) {
@@ -3303,13 +3358,22 @@ class WatchPage {
         // must start before it: the end itself plays the final second.
         const limit = Math.max(0, Math.min((duration || 0) - 1, archivedUntil));
         const target = Math.max(0, Math.min(Number(requestedTime) || 0, limit));
+        // Only the latest request may go on to replace playback or clear the
+        // seek state; see beginCatchupRequest().
+        let request = this.beginCatchupRequest();
+        const latestSeek = () => this.catchupRequest === request;
 
-        // Positions the current stream already holds are seeked in place.
+        // Positions the current stream already holds are seeked in place,
+        // unless that stream's session is already being deleted.
         const streamStart = this.catchupStreamOffset + this.playbackTimeOffset;
         const mediaTarget = target - streamStart;
-        const seekable = this.video.seekable;
+        const seekable = this.sessionRetired ? null : this.video.seekable;
         for (let index = 0; seekable && index < seekable.length; index++) {
             if (mediaTarget >= seekable.start(index) && mediaTarget <= seekable.end(index)) {
+                // This replaces any earlier seek still waiting for the provider.
+                this.seekChanging = false;
+                this.pendingSeekProgress = null;
+                this.hideLoading();
                 this.video.currentTime = mediaTarget;
                 return;
             }
@@ -3317,48 +3381,96 @@ class WatchPage {
 
         // Anything else is requested from the provider at the new position.
         // A reload still in flight has paused the element; its intent counts.
-        const shouldResume = this.isPlaybackIntended();
-        this.playingIntent = shouldResume;
-        const selections = {
-            playbackQuality: this.playbackQuality,
-            audioTrackIndex: this.selectedAudioTrackIndex,
-            audioSelectionExplicit: this.audioSelectionExplicit,
-            subtitleStreamIndex: this.selectedSubtitleStreamIndex,
-            subtitleSelectionExplicit: this.subtitleSelectionExplicit,
-            subtitlePreferenceApplied: this.subtitlePreferenceApplied
-        };
-        // Watch live, Back or another selection while the provider answers
-        // supersedes this seek; stop() and every new load advance the ID.
-        const operationPlayId = this._diagnosticPlayId;
+        this.playingIntent = this.isPlaybackIntended();
         this.seekChanging = true;
         this.pendingSeekProgress = target;
         this.showLoading();
-        const superseded = () => this._diagnosticPlayId !== operationPlayId
-            || this.catchup?.programme !== programme
-            || this.app?.currentPage !== 'watch';
+        // Before the current stream is released, a newer request (another
+        // seek, a guide start, Watch live, or a stop such as Back), another
+        // programme or leaving the Watch page cancels the seek. An older
+        // committed reload of the same programme does not: it only fills the
+        // gap until this one is ready. Once this seek commits, only a newer
+        // committed transition or another playback replaces it.
+        let commit = null;
+        let committedPlayId = null;
+        const replaced = () => (commit === null
+            ? !latestSeek()
+            : this.catchupCommit !== commit || this._diagnosticPlayId !== committedPlayId)
+            || this.catchup?.programme !== programme;
+        const superseded = () => replaced() || this.app?.currentPage !== 'watch';
         try {
             let prepared;
             try {
                 prepared = await this.prepareCatchup(channel, programme, { offset: target });
             } catch (error) {
-                if (superseded()) return;
+                if (superseded()) {
+                    // Cancelled before anything changed: the current stream
+                    // plays on, so its loading indicator goes, unless a newer
+                    // operation owns it.
+                    if (latestSeek()) this.hideLoading();
+                    return;
+                }
                 console.warn('[WatchPage] Catch-up seek failed:', error.message);
                 this.hideLoading();
                 this.updateTranscodeStatus('warning', 'Seek unavailable in the provider archive');
                 return;
             }
-            if (superseded()) return;
-            await this.releaseProviderStreams();
-            if (superseded()) return;
-            await this.play(prepared.content, prepared.url, { autoPlay: shouldResume, selections });
+            if (superseded()) {
+                if (latestSeek()) this.hideLoading();
+                return;
+            }
+            // Releasing stops the current stream, so from here the reload is
+            // completed even if the viewer leaves the Watch page meanwhile:
+            // playback continues in the background as it would have.
+            ({ request, commit } = this.commitCatchupTransition());
+            committedPlayId = this._diagnosticPlayId;
+            await this.releaseProviderStreams({ isCurrent: () => !replaced() });
+            if (replaced()) return;
+            // Play/Pause and track or quality choices made while the provider
+            // answered apply: read them when the new stream is committed.
+            const selections = {
+                playbackQuality: this.playbackQuality,
+                audioTrackIndex: this.selectedAudioTrackIndex,
+                audioSelectionExplicit: this.audioSelectionExplicit,
+                subtitleStreamIndex: this.selectedSubtitleStreamIndex,
+                subtitleSelectionExplicit: this.subtitleSelectionExplicit,
+                subtitlePreferenceApplied: this.subtitlePreferenceApplied
+            };
+            await this.play(prepared.content, prepared.url, {
+                autoPlay: this.isPlaybackIntended(),
+                selections,
+                navigate: this.app?.currentPage === 'watch'
+            });
         } catch (error) {
             if (error?.name !== 'AbortError') {
                 console.warn('[WatchPage] Catch-up playback failed after seeking:', error.message);
             }
         } finally {
-            this.seekChanging = false;
-            this.pendingSeekProgress = null;
+            if (latestSeek()) {
+                this.seekChanging = false;
+                this.pendingSeekProgress = null;
+            }
         }
+    }
+
+    /**
+     * Catch-up seeks, guide starts and Watch live can overlap while the
+     * provider answers or a session closes. A request counter decides which
+     * pending answer is still wanted: only the latest request goes on. A
+     * commit counter is taken once a transition starts closing the current
+     * stream: an earlier commit then yields to it, but not to a request that
+     * fails before committing, so a failed newer seek cannot leave nothing
+     * playing.
+     */
+    beginCatchupRequest() {
+        this.catchupRequest = (this.catchupRequest || 0) + 1;
+        return this.catchupRequest;
+    }
+
+    commitCatchupTransition() {
+        const request = this.beginCatchupRequest();
+        this.catchupCommit = (this.catchupCommit || 0) + 1;
+        return { request, commit: this.catchupCommit };
     }
 
     /** Leave the recording and play the same channel live. */
@@ -3368,13 +3480,25 @@ class WatchPage {
         // Start closing a managed archive session now and wait for it before
         // live playback opens the account's stream; stop() still cancels a
         // pending seek at once.
-        const released = this.releaseProviderStreams();
+        let selection;
+        let watchPlayback;
+        // Watch live commits at once: it replaces pending seeks and earlier
+        // committed transitions, and a later committed one replaces it.
+        const { commit } = this.commitCatchupTransition();
+        // Any channel selection or other playback meanwhile wins, also when
+        // it selects the channel that was already current. Leaving Live TV
+        // does not: the archive is already stopped, and live playback then
+        // continues in the background like other playback.
+        const isCurrent = () => this.catchupCommit === commit
+            && this.app.channelList?.selectionGeneration === selection
+            && this._diagnosticPlayId === watchPlayback;
+        const released = this.releaseProviderStreams({ isCurrent });
         this.stop({ saveHistory: false });
+        watchPlayback = this._diagnosticPlayId;
         this.app.navigateTo('live');
-        const liveChannel = this.app.channelList?.currentChannel;
+        selection = this.app.channelList?.selectionGeneration;
         await released;
-        // Another channel or page chosen meanwhile wins.
-        if (this.app.currentPage !== 'live' || this.app.channelList?.currentChannel !== liveChannel) return;
+        if (!isCurrent()) return;
         try {
             await this.app.channelList?.playChannelRecord(channel);
         } catch (error) {
